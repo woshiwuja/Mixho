@@ -80,7 +80,9 @@ pub const Swapchain = struct {
         const min_image_count = @max(3, surface_capabilities.minImageCount);
         if ((0 < surface_capabilities.maxImageCount) and (surface_capabilities.maxImageCount < min_image_count)) {
             self.min_image_count = surface_capabilities.maxImageCount;
-        } else self.min_image_count = min_image_count;
+        } else {
+            self.min_image_count = min_image_count;
+        }
 
         const creation_info: vk.VkSwapchainCreateInfoKHR = .{
             .sType = vk.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
@@ -119,17 +121,22 @@ pub const Swapchain = struct {
         }
 
         std.debug.assert(self.image_views.len == 0);
-        var image_view_creation_info: vk.VkImageViewCreateInfo = .{ .viewType = vk.VK_IMAGE_VIEW_TYPE_2D, .format = surface.format.format, .subresourceRange = .{
-            .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT,
-            .levelCount = 1,
-            .layerCount = 1,
-        }, .components = .{
-            .a = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
-            .b = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
-            .g = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
-            .r = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
-        },
-        .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,};
+        var image_view_creation_info: vk.VkImageViewCreateInfo = .{
+            .viewType = vk.VK_IMAGE_VIEW_TYPE_2D,
+            .format = surface.format.format,
+            .subresourceRange = .{
+                .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT,
+                .levelCount = 1,
+                .layerCount = 1,
+            },
+            .components = .{
+                .a = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
+                .b = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
+                .g = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
+                .r = vk.VK_COMPONENT_SWIZZLE_IDENTITY,
+            },
+            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        };
         self.image_views = try allocator.alloc(vk.VkImageView, self.images.len);
         var created: usize = 0;
         errdefer {

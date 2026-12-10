@@ -31,6 +31,14 @@ pub fn build(b: *std.Build) void {
     // Vulkan SDK unpacked in ../Kuru: headers via translate-c, loader linked from the SDK.
     // ponytail: SDK version hardcoded, bump the path when the SDK in Kuru changes.
     const vk_sdk = "../Kuru/vulkansdk-linux-x86_64-1.4.357.1/1.4.357.1/x86_64";
+    const is_windows = target.result.os.tag == .windows;
+    // La configurazione è in cache: senza questo, un cambio di VULKAN_SDK verrebbe ignorato
+    if (is_windows) b.graph.poisonCache();
+
+    const vk_root: std.Build.LazyPath = if (is_windows)
+        .{ .cwd_relative = b.graph.environ_map.get("VULKAN_SDK") orelse @panic("VULKAN_SDK non impostata") }
+    else
+        b.path(vk_sdk);
     // ponytail: SDL3 già compilato da Kuru; passa a una dipendenza nel build.zig.zon se Mixho deve essere autonomo
     const sdl_deps = "../Kuru/build/_deps";
     // Un solo translate-c per Vulkan + SDL (incluso SDL_vulkan.h): i tipi Vk* restano gli stessi tra i due.
@@ -39,12 +47,13 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    c.addIncludePath(b.path(vk_sdk ++ "/include"));
+    c.addIncludePath(vk_root.path(b, if (is_windows) "Include" else "include"));
     c.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
     const c_mod = c.createModule();
-    c_mod.addLibraryPath(b.path(vk_sdk ++ "/lib/VulkanLoader/lib"));
-    c_mod.addRPath(b.path(vk_sdk ++ "/lib/VulkanLoader/lib"));
-    c_mod.linkSystemLibrary("vulkan", .{});
+    const vk_lib = vk_root.path(b, if (is_windows) "Lib" else "lib/VulkanLoader/lib");
+    c_mod.addLibraryPath(vk_lib);
+    if (!is_windows) c_mod.addRPath(vk_lib);
+    c_mod.linkSystemLibrary(if (is_windows) "vulkan-1" else "vulkan", .{});
     c_mod.addLibraryPath(b.path(sdl_deps ++ "/sdl3-build"));
     c_mod.addRPath(b.path(sdl_deps ++ "/sdl3-build"));
     c_mod.linkSystemLibrary("SDL3", .{});
@@ -87,6 +96,8 @@ pub fn build(b: *std.Build) void {
     // don't need and to put everything under a single module.
     const exe = b.addExecutable(.{
         .name = "Mixho",
+        .use_lld = false,
+        .use_llvm = false,
         .root_module = b.createModule(.{
             // b.createModule defines a new module just like b.addModule but,
             // unlike b.addModule, it does not expose the module to consumers of

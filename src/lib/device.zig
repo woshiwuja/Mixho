@@ -22,9 +22,10 @@ pub const Device = struct {
         self.physical_device = enumerated_devices[0];
 
         const priority: f32 = 1.0;
+        const graphics_family = try find_graphics_family(self.physical_device);
         const queue_info: vk.VkDeviceQueueCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = 0,
+            .queueFamilyIndex = graphics_family,
             .queueCount = 1,
             .pQueuePriorities = &priority,
         };
@@ -44,3 +45,13 @@ pub const Device = struct {
         vk.vkDestroyDevice(self.logical_device, null);
     }
 };
+
+fn find_graphics_family(dev: vk.VkPhysicalDevice) !u32 {
+    var properties: [16]vk.VkQueueFamilyProperties = undefined;
+    var count: u32 = properties.len;
+    vk.vkGetPhysicalDeviceQueueFamilyProperties(dev, &count, &properties);
+    for (properties[0..count], 0..) |p, i| {
+        if (p.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) return @intCast(i);
+    }
+    return error.NoGraphicsFamily;
+}

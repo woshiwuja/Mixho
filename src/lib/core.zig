@@ -10,6 +10,9 @@ pub const Core = struct {
     allocator: std.mem.Allocator,
     sync: mx.Sync = undefined,
     presentation: mx.Presentation = .{},
+    pipelines: []mx.Pipeline = &.{},
+    frame_data: [mx.frame_overlap]mx.FrameData = @splat(.{}),
+    queue: mx.Queue = undefined,
     running: bool = false,
     pub fn init(self: *Core) !void {
         try self.window.init();

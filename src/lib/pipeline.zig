@@ -11,10 +11,7 @@ pub const Pipeline = struct {
     //   fragment_shader
     //   blend
     pub fn init(self: *Pipeline, allocator: std.mem.Allocator, path: std.fs.path) void {
-        const io = std.process.Init.io;
-        const shader_data = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(10 * 1024 * 1024));
-        defer allocator.free(shader_data);
-
+        _ = allocator;
         self.shader.init(path);
     }
 };
