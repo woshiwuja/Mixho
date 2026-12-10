@@ -31,29 +31,26 @@ pub fn build(b: *std.Build) void {
     // Vulkan SDK unpacked in ../Kuru: headers via translate-c, loader linked from the SDK.
     // ponytail: SDK version hardcoded, bump the path when the SDK in Kuru changes.
     const vk_sdk = "../Kuru/vulkansdk-linux-x86_64-1.4.357.1/1.4.357.1/x86_64";
-    const vk_c = b.addTranslateC(.{
-        .root_source_file = b.path(vk_sdk ++ "/include/vulkan/vulkan.h"),
-        .target = target,
-        .optimize = optimize,
-    });
-    vk_c.addIncludePath(b.path(vk_sdk ++ "/include"));
-    const vulkan = vk_c.createModule();
-    vulkan.addLibraryPath(b.path(vk_sdk ++ "/lib/VulkanLoader/lib"));
-    vulkan.addRPath(b.path(vk_sdk ++ "/lib/VulkanLoader/lib"));
-    vulkan.linkSystemLibrary("vulkan", .{});
-
     // ponytail: SDL3 già compilato da Kuru; passa a una dipendenza nel build.zig.zon se Mixho deve essere autonomo
     const sdl_deps = "../Kuru/build/_deps";
-    const sdl_c = b.addTranslateC(.{
-        .root_source_file = b.path(sdl_deps ++ "/sdl3-src/include/SDL3/SDL.h"),
+    // Un solo translate-c per Vulkan + SDL (incluso SDL_vulkan.h): i tipi Vk* restano gli stessi tra i due.
+    const c = b.addTranslateC(.{
+        .root_source_file = b.path("src/c.h"),
         .target = target,
         .optimize = optimize,
     });
-    sdl_c.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
-    const sdl = sdl_c.createModule();
-    sdl.addLibraryPath(b.path(sdl_deps ++ "/sdl3-build"));
-    sdl.addRPath(b.path(sdl_deps ++ "/sdl3-build"));
-    sdl.linkSystemLibrary("SDL3", .{});
+    c.addIncludePath(b.path(vk_sdk ++ "/include"));
+    c.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
+    const c_mod = c.createModule();
+    c_mod.addLibraryPath(b.path(vk_sdk ++ "/lib/VulkanLoader/lib"));
+    c_mod.addRPath(b.path(vk_sdk ++ "/lib/VulkanLoader/lib"));
+    c_mod.linkSystemLibrary("vulkan", .{});
+    c_mod.addLibraryPath(b.path(sdl_deps ++ "/sdl3-build"));
+    c_mod.addRPath(b.path(sdl_deps ++ "/sdl3-build"));
+    c_mod.linkSystemLibrary("SDL3", .{});
+    // ponytail: stesso modulo sotto due nomi, così @import("vulkan") e @import("sdl") restano invariati
+    const vulkan = c_mod;
+    const sdl = c_mod;
 
     const mod = b.addModule("Mixho", .{
         // The root source file is the "entry point" of this module. Users of
@@ -66,7 +63,10 @@ pub fn build(b: *std.Build) void {
         // Later on we'll use this module as the root module of a test executable
         // which requires us to specify a target.
         .target = target,
-        .imports = &.{.{ .name = "vulkan", .module = vulkan }},
+        .imports = &.{
+            .{ .name = "vulkan", .module = vulkan },
+            .{ .name = "sdl", .module = sdl },
+        },
     });
 
     // Here we define an executable. An executable needs to have a root module
@@ -118,6 +118,10 @@ pub fn build(b: *std.Build) void {
     // step). By default the install prefix is `zig-out/` but can be overridden
     // by passing `--prefix` or `-p`.
     b.installArtifact(exe);
+
+    // ZLS build-on-save runs this step: compiles without emitting a binary, errors show in the editor.
+    const exe_check = b.addExecutable(.{ .name = "Mixho", .root_module = exe.root_module });
+    b.step("check", "Check if Mixho compiles").dependOn(&exe_check.step);
 
     // This creates a top level step. Top level steps have a name and can be
     // invoked by name when running `zig build` (e.g. `zig build run`).
