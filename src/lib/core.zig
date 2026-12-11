@@ -8,11 +8,12 @@ pub const Core = struct {
     instance: vk.VkInstance = null,
     device: mx.Device = .{},
     allocator: std.mem.Allocator,
-    sync: mx.Sync = undefined,
+    io: std.Io,
     presentation: mx.Presentation = .{},
     pipelines: []mx.Pipeline = &.{},
     frame_data: [mx.frame_overlap]mx.FrameData = @splat(.{}),
-    queue: mx.Queue = undefined,
+    current_frame: u32 = 0,
+    queue: mx.Queue = .{},
     running: bool = false,
     pub fn init(self: *Core) !void {
         try self.window.init();
@@ -42,9 +43,19 @@ pub const Core = struct {
         try self.device.init(self.allocator, self.instance);
         std.debug.print("{any}", .{self.device.logical_device});
         try self.presentation.init(self.instance, self.window, self.device, self.allocator);
+        try self.queue.init(self.device, self.presentation);
+        for (&self.frame_data) |*frame| {
+            try frame.init(self.device, self.queue.family);
+        }
+        for (self.pipelines) |*pipeline| {
+            try pipeline.init(self.allocator, self.io, self.device, self.presentation.surface.format.format);
+        }
     }
 
     pub fn deinit(self: *Core) void {
+        self.device.wait_idle();
+        for (&self.frame_data) |*frame| frame.deinit(self.device);
+        for (self.pipelines) |*pipeline| pipeline.deinit(self.device);
         self.presentation.deinit(self.instance, self.device, self.allocator);
         self.device.deinit();
         vk.vkDestroyInstance(self.instance, null);
@@ -61,7 +72,34 @@ pub const Core = struct {
         }
     }
 
-    pub fn update(self: *Core) void {
-        _ = self;
+    pub fn update(self: *Core) !void {
+        try self.draw();
+    }
+    pub fn draw(self: *Core) !void {
+        const frame = &self.frame_data[self.current_frame];
+        var res = vk.vkWaitForFences(self.device.logical_device, 1, &frame.draw_fence, vk.VK_TRUE, std.math.maxInt(u64));
+        if (res != vk.VK_SUCCESS) {
+            return error.CannotWaitForFence;
+        }
+        //auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphore, nullptr);
+        var image_idx: u32 = 0;
+        res = vk.vkAcquireNextImageKHR(self.device.logical_device, self.presentation.swapchain.handle, std.math.maxInt(u64), frame.present_complete_semaphore, null, &image_idx);
+        switch (res) {
+            vk.VK_SUCCESS, vk.VK_SUBOPTIMAL_KHR => {},
+            vk.VK_ERROR_OUT_OF_DATE_KHR => try self.presentation.recreate(self.window, self.device, self.allocator),
+            else => return error.CannotAcquireNextImage,
+        }
+
+        res = vk.vkResetFences(self.device.logical_device, 1, &frame.draw_fence);
+        if (res != vk.VK_SUCCESS) {
+            return error.CannotResetFence;
+        }
+        try frame.begin(image_idx, self.presentation.swapchain);
+        frame.bind(self.pipelines[0]);
+        frame.draw();
+        try frame.end(image_idx, self.presentation.swapchain);
+        try self.queue.submit(frame.command_buffer, frame.present_complete_semaphore, self.presentation.swapchain.render_finished_semaphores[image_idx], frame.draw_fence);
+        try self.queue.present(self.presentation, image_idx, self.presentation.swapchain.render_finished_semaphores[image_idx]);
+        self.current_frame = (self.current_frame + 1) % mx.frame_overlap;
     }
 };

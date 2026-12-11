@@ -130,6 +130,20 @@ pub fn build(b: *std.Build) void {
     // by passing `--prefix` or `-p`.
     b.installArtifact(exe);
 
+    // Slang -> SPIR-V con lo slangc dell'SDK, installati in zig-out/shaders/<nome>.spv
+    const slangc = vk_root.path(b, if (is_windows) "Bin/slangc.exe" else "bin/slangc");
+    const shaders_step = b.step("shaders", "Compile Slang shaders to SPIR-V");
+    // ponytail: lista a mano, passa a una scansione di assets/shaders quando i shader diventano tanti
+    for ([_][]const u8{"triangle"}) |name| {
+        const cmd = b.addRunFile(slangc);
+        cmd.addFileArg(b.path(b.fmt("assets/shaders/{s}.slang", .{name})));
+        cmd.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_4", "-emit-spirv-directly", "-fvk-use-entrypoint-name", "-entry", "vertMain", "-entry", "fragMain", "-o" });
+        const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{name}));
+        const install = b.addInstallFile(spv, b.fmt("shaders/{s}.spv", .{name}));
+        shaders_step.dependOn(&install.step);
+        b.getInstallStep().dependOn(&install.step);
+    }
+
     // ZLS build-on-save runs this step: compiles without emitting a binary, errors show in the editor.
     const exe_check = b.addExecutable(.{ .name = "Mixho", .root_module = exe.root_module });
     b.step("check", "Check if Mixho compiles").dependOn(&exe_check.step);

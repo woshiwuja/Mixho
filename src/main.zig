@@ -11,10 +11,10 @@ const App = struct {
         try self.core.init();
     }
 
-    fn run(self: *App) void {
+    fn run(self: *App) !void {
         while (self.core.running) {
             self.core.poll();
-            self.core.update();
+            try self.core.update();
         }
     }
 
@@ -23,11 +23,15 @@ const App = struct {
     }
 };
 
-pub fn main() !void {
+pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    var app: App = .{ .core = .{ .allocator = arena.allocator(), .window = .{ .width = 800, .height = 600, .title = "Mixho" } } };
+    var pipelines = [_]mx.Pipeline{
+        .{ .shader = .{ .path = "zig-out/shaders/triangle.spv" } },
+    };
+    var app: App = .{ .core = .{ .allocator = arena.allocator(), .io = init.io, .pipelines = &pipelines, .window = .{ .width = 800, .height = 600, .title = "Mixho" } } };
     try app.init();
     defer app.deinit();
-    app.run();
+
+    try app.run();
 }

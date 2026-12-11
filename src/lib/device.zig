@@ -1,9 +1,15 @@
 const std = @import("std");
 const vk = @import("vulkan");
 
+const extensions = [_][*:0]const u8{
+    vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+    vk.VK_EXT_SHADER_OBJECT_EXTENSION_NAME,
+};
+
 pub const Device = struct {
     physical_device: vk.VkPhysicalDevice = null,
     logical_device: vk.VkDevice = null,
+    graphics_family: u32 = 0,
     pub fn init(
         self: *Device,
         allocator: std.mem.Allocator,
@@ -19,22 +25,52 @@ pub const Device = struct {
             return error.NoVulkanDevice;
         }
 
-        self.physical_device = enumerated_devices[0];
+        // ponytail: primo device hardware con le estensioni richieste; aggiungere un punteggio (discrete > integrated) se serve scegliere meglio
+        for (enumerated_devices) |d| {
+            var props: vk.VkPhysicalDeviceProperties = undefined;
+            vk.vkGetPhysicalDeviceProperties(d, &props);
+            if (props.deviceType == vk.VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+            if (try has_extensions(allocator, d)) {
+                self.physical_device = d;
+                break;
+            }
+        } else return error.NoSuitableDevice;
 
         const priority: f32 = 1.0;
-        const graphics_family = try find_graphics_family(self.physical_device);
+        self.graphics_family = try self.find_graphics_family();
         const queue_info: vk.VkDeviceQueueCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-            .queueFamilyIndex = graphics_family,
+            .queueFamilyIndex = self.graphics_family,
             .queueCount = 1,
             .pQueuePriorities = &priority,
         };
+        var shader_object_features: vk.VkPhysicalDeviceShaderObjectFeaturesEXT = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT,
+        };
+        var features13: vk.VkPhysicalDeviceVulkan13Features = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+            .pNext = &shader_object_features,
+        };
+        var features2: vk.VkPhysicalDeviceFeatures2 = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            .pNext = &features13,
+        };
+        vk.vkGetPhysicalDeviceFeatures2(self.physical_device, &features2);
+        if (features13.dynamicRendering != vk.VK_TRUE or features13.synchronization2 != vk.VK_TRUE) {
+            return error.MissingVulkan13Features;
+        }
+        if (shader_object_features.shaderObject != vk.VK_TRUE) {
+            return error.MissingShaderObjectFeature;
+        }
+        features13.robustImageAccess = vk.VK_FALSE;
+        shader_object_features.pNext = null;
         const device_creation_info: vk.VkDeviceCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+            .pNext = &features13,
             .queueCreateInfoCount = 1,
             .pQueueCreateInfos = &queue_info,
-            .enabledExtensionCount = 1,
-            .ppEnabledExtensionNames = &[_][*c]const u8{vk.VK_KHR_SWAPCHAIN_EXTENSION_NAME},
+            .enabledExtensionCount = extensions.len,
+            .ppEnabledExtensionNames = &extensions,
         };
 
         if (vk.vkCreateDevice(self.physical_device, &device_creation_info, null, &self.logical_device) != vk.VK_SUCCESS) {
@@ -44,14 +80,36 @@ pub const Device = struct {
     pub fn deinit(self: *Device) void {
         vk.vkDestroyDevice(self.logical_device, null);
     }
+    pub fn find_graphics_family(self: *Device) !u32 {
+        var properties: [16]vk.VkQueueFamilyProperties = undefined;
+        var count: u32 = properties.len;
+        vk.vkGetPhysicalDeviceQueueFamilyProperties(self.physical_device, &count, &properties);
+        for (properties[0..count], 0..) |p, i| {
+            if (p.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) return @intCast(i);
+        }
+        return error.NoGraphicsFamily;
+    }
+    pub fn wait_idle(self: Device) void {
+        _ = vk.vkDeviceWaitIdle(self.logical_device);
+    }
 };
 
-fn find_graphics_family(dev: vk.VkPhysicalDevice) !u32 {
-    var properties: [16]vk.VkQueueFamilyProperties = undefined;
-    var count: u32 = properties.len;
-    vk.vkGetPhysicalDeviceQueueFamilyProperties(dev, &count, &properties);
-    for (properties[0..count], 0..) |p, i| {
-        if (p.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) return @intCast(i);
+fn has_extensions(allocator: std.mem.Allocator, dev: vk.VkPhysicalDevice) !bool {
+    var count: u32 = 0;
+    if (vk.vkEnumerateDeviceExtensionProperties(dev, null, &count, null) != vk.VK_SUCCESS) {
+        return error.CannotEnumerateExtensions;
     }
-    return error.NoGraphicsFamily;
+    const available = try allocator.alloc(vk.VkExtensionProperties, count);
+    defer allocator.free(available);
+    if (vk.vkEnumerateDeviceExtensionProperties(dev, null, &count, available.ptr) != vk.VK_SUCCESS) {
+        return error.CannotEnumerateExtensions;
+    }
+    outer: for (extensions) |wanted| {
+        for (available[0..count]) |ext| {
+            const name: [*:0]const u8 = @ptrCast(&ext.extensionName);
+            if (std.mem.orderZ(u8, name, wanted) == .eq) continue :outer;
+        }
+        return false;
+    }
+    return true;
 }
