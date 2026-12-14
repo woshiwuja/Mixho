@@ -1,11 +1,9 @@
 const std = @import("std");
-const Io = std.Io;
-const vk = @import("vulkan");
-const sdl = @import("sdl");
 const mx = @import("Mixho");
 
 const App = struct {
-    core: mx.Core = undefined,
+    core: mx.core.Core = undefined,
+    gpa: std.mem.Allocator,
 
     fn init(self: *App) !void {
         try self.core.init();
@@ -14,11 +12,13 @@ const App = struct {
     fn run(self: *App) !void {
         while (self.core.running) {
             self.core.poll();
+            self.core.camera.panel();
             try self.core.update();
         }
     }
 
     fn deinit(self: *App) void {
+        self.core.device.wait_idle();
         self.core.deinit();
     }
 };
@@ -26,10 +26,11 @@ const App = struct {
 pub fn main(init: std.process.Init) !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
-    var pipelines = [_]mx.Pipeline{
-        .{ .shader = .{ .path = "zig-out/shaders/triangle.spv" } },
-    };
-    var app: App = .{ .core = .{ .allocator = arena.allocator(), .io = init.io, .pipelines = &pipelines, .window = .{ .width = 800, .height = 600, .title = "Mixho" } } };
+    var app: App = .{ .gpa = init.gpa, .core = .{ .allocator = arena.allocator(), .io = init.io, .window = .{ .width = 800, .height = 600, .title = "Mixho" } } };
+    app.core.camera = .{ .y = 0.3, .z = 2.5, .pitch = -0.15 };
+    app.core.world = mx.World(&.{
+        mx.camera.Camera,
+    });
     try app.init();
     defer app.deinit();
 

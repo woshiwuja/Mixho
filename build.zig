@@ -32,8 +32,6 @@ pub fn build(b: *std.Build) void {
     // ponytail: SDK version hardcoded, bump the path when the SDK in Kuru changes.
     const vk_sdk = "../Kuru/vulkansdk-linux-x86_64-1.4.357.1/1.4.357.1/x86_64";
     const is_windows = target.result.os.tag == .windows;
-    // La configurazione è in cache: senza questo, un cambio di VULKAN_SDK verrebbe ignorato
-    if (is_windows) b.graph.poisonCache();
 
     const vk_root: std.Build.LazyPath = if (is_windows)
         .{ .cwd_relative = b.graph.environ_map.get("VULKAN_SDK") orelse @panic("VULKAN_SDK non impostata") }
@@ -49,7 +47,32 @@ pub fn build(b: *std.Build) void {
     });
     c.addIncludePath(vk_root.path(b, if (is_windows) "Include" else "include"));
     c.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
+    const cimgui = "thirdparty/cimgui";
+    c.addIncludePath(b.path(cimgui));
     const c_mod = c.createModule();
+    // ImGui + backend SDL3/Vulkan compilati in C++; IMGUI_IMPL_API=extern "C" espone i backend con i nomi dichiarati in cimgui_impl.h
+    c_mod.link_libcpp = true;
+    c_mod.addIncludePath(b.path(cimgui));
+    c_mod.addIncludePath(b.path(cimgui ++ "/imgui"));
+    c_mod.addIncludePath(b.path(cimgui ++ "/imgui/backends"));
+    c_mod.addIncludePath(vk_root.path(b, if (is_windows) "Include" else "include"));
+    c_mod.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
+    c_mod.addCSourceFiles(.{
+        .root = b.path(cimgui),
+        .files = &.{
+            "cimgui.cpp",
+            "cimgui_impl.cpp",
+            "imgui/imgui.cpp",
+            "imgui/imgui_draw.cpp",
+            "imgui/imgui_tables.cpp",
+            "imgui/imgui_widgets.cpp",
+            "imgui/imgui_demo.cpp",
+            "imgui/backends/imgui_impl_sdl3.cpp",
+            "imgui/backends/imgui_impl_vulkan.cpp",
+        },
+        .flags = &.{ "-DIMGUI_IMPL_API=extern \"C\"", "-DCIMGUI_USE_SDL3", "-DCIMGUI_USE_VULKAN", "-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS" },
+    });
+    c_mod.addCSourceFile(.{ .file = b.path("src/imgui_io.c"), .flags = &.{"-DIMGUI_DISABLE_OBSOLETE_FUNCTIONS"} });
     const vk_lib = vk_root.path(b, if (is_windows) "Lib" else "lib/VulkanLoader/lib");
     c_mod.addLibraryPath(vk_lib);
     if (!is_windows) c_mod.addRPath(vk_lib);
@@ -57,9 +80,12 @@ pub fn build(b: *std.Build) void {
     c_mod.addLibraryPath(b.path(sdl_deps ++ "/sdl3-build"));
     c_mod.addRPath(b.path(sdl_deps ++ "/sdl3-build"));
     c_mod.linkSystemLibrary("SDL3", .{});
-    // ponytail: stesso modulo sotto due nomi, così @import("vulkan") e @import("sdl") restano invariati
+    // ponytail: stesso modulo sotto tre nomi, così @import("vulkan"), @import("sdl") e @import("imgui") restano separati nel codice
     const vulkan = c_mod;
     const sdl = c_mod;
+    const imgui = c_mod;
+
+    const zalgebra = b.dependency("zalgebra", .{ .target = target, .optimize = optimize }).module("zalgebra");
 
     const mod = b.addModule("Mixho", .{
         // The root source file is the "entry point" of this module. Users of
@@ -75,6 +101,8 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "vulkan", .module = vulkan },
             .{ .name = "sdl", .module = sdl },
+            .{ .name = "imgui", .module = imgui },
+            .{ .name = "zalgebra", .module = zalgebra },
         },
     });
 
@@ -118,8 +146,10 @@ pub fn build(b: *std.Build) void {
                 // can be extremely useful in case of collisions (which can happen
                 // importing modules from different packages).
                 .{ .name = "Mixho", .module = mod },
+                .{ .name = "zalgebra", .module = zalgebra },
                 .{ .name = "vulkan", .module = vulkan },
                 .{ .name = "sdl", .module = sdl },
+                .{ .name = "imgui", .module = imgui },
             },
         }),
     });
@@ -133,10 +163,18 @@ pub fn build(b: *std.Build) void {
     // Slang -> SPIR-V con lo slangc dell'SDK, installati in zig-out/shaders/<nome>.spv
     const slangc = vk_root.path(b, if (is_windows) "Bin/slangc.exe" else "bin/slangc");
     const shaders_step = b.step("shaders", "Compile Slang shaders to SPIR-V");
-    // ponytail: lista a mano, passa a una scansione di assets/shaders quando i shader diventano tanti
-    for ([_][]const u8{"triangle"}) |name| {
+    // Ogni .slang in assets/shaders; la scansione non è tracciata dalla cache della configurazione
+    b.graph.poisonCache();
+    const io = b.graph.io;
+    var shader_dir = b.root.openDir(io, "assets/shaders", .{ .iterate = true }) catch |err|
+        std.debug.panic("assets/shaders: {t}", .{err});
+    defer shader_dir.close(io);
+    var it = shader_dir.iterate();
+    while (it.next(io) catch |err| std.debug.panic("assets/shaders: {t}", .{err})) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".slang")) continue;
+        const name = b.dupe(entry.name[0 .. entry.name.len - ".slang".len]);
         const cmd = b.addRunFile(slangc);
-        cmd.addFileArg(b.path(b.fmt("assets/shaders/{s}.slang", .{name})));
+        cmd.addFileArg(b.path(b.fmt("assets/shaders/{s}", .{entry.name})));
         cmd.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_4", "-emit-spirv-directly", "-fvk-use-entrypoint-name", "-entry", "vertMain", "-entry", "fragMain", "-o" });
         const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{name}));
         const install = b.addInstallFile(spv, b.fmt("shaders/{s}.spv", .{name}));

@@ -6,10 +6,24 @@ const extensions = [_][*:0]const u8{
     vk.VK_EXT_SHADER_OBJECT_EXTENSION_NAME,
 };
 
+pub const Ext = struct {
+    vkCreateShadersEXT: vk.PFN_vkCreateShadersEXT = null,
+    vkDestroyShaderEXT: vk.PFN_vkDestroyShaderEXT = null,
+    vkCmdBindShadersEXT: vk.PFN_vkCmdBindShadersEXT = null,
+    vkCmdSetPolygonModeEXT: vk.PFN_vkCmdSetPolygonModeEXT = null,
+    vkCmdSetRasterizationSamplesEXT: vk.PFN_vkCmdSetRasterizationSamplesEXT = null,
+    vkCmdSetSampleMaskEXT: vk.PFN_vkCmdSetSampleMaskEXT = null,
+    vkCmdSetAlphaToCoverageEnableEXT: vk.PFN_vkCmdSetAlphaToCoverageEnableEXT = null,
+    vkCmdSetColorBlendEnableEXT: vk.PFN_vkCmdSetColorBlendEnableEXT = null,
+    vkCmdSetColorWriteMaskEXT: vk.PFN_vkCmdSetColorWriteMaskEXT = null,
+    vkCmdSetVertexInputEXT: vk.PFN_vkCmdSetVertexInputEXT = null,
+};
+
 pub const Device = struct {
     physical_device: vk.VkPhysicalDevice = null,
     logical_device: vk.VkDevice = null,
     graphics_family: u32 = 0,
+    ext: Ext = .{},
     pub fn init(
         self: *Device,
         allocator: std.mem.Allocator,
@@ -47,13 +61,21 @@ pub const Device = struct {
         var shader_object_features: vk.VkPhysicalDeviceShaderObjectFeaturesEXT = .{
             .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_OBJECT_FEATURES_EXT,
         };
+        var features14: vk.VkPhysicalDeviceVulkan14Features = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES,
+            .pNext = &shader_object_features,
+        };
         var features13: vk.VkPhysicalDeviceVulkan13Features = .{
             .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-            .pNext = &shader_object_features,
+            .pNext = &features14,
+        };
+        var features11: vk.VkPhysicalDeviceVulkan11Features = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+            .pNext = &features13,
         };
         var features2: vk.VkPhysicalDeviceFeatures2 = .{
             .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-            .pNext = &features13,
+            .pNext = &features11,
         };
         vk.vkGetPhysicalDeviceFeatures2(self.physical_device, &features2);
         if (features13.dynamicRendering != vk.VK_TRUE or features13.synchronization2 != vk.VK_TRUE) {
@@ -62,11 +84,17 @@ pub const Device = struct {
         if (shader_object_features.shaderObject != vk.VK_TRUE) {
             return error.MissingShaderObjectFeature;
         }
+        if (features11.shaderDrawParameters != vk.VK_TRUE) {
+            return error.MissingShaderDrawParameters;
+        }
+        if (features14.pushDescriptor != vk.VK_TRUE) {
+            return error.MissingPushDescriptor;
+        }
         features13.robustImageAccess = vk.VK_FALSE;
         shader_object_features.pNext = null;
         const device_creation_info: vk.VkDeviceCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-            .pNext = &features13,
+            .pNext = &features11,
             .queueCreateInfoCount = 1,
             .pQueueCreateInfos = &queue_info,
             .enabledExtensionCount = extensions.len,
@@ -75,6 +103,9 @@ pub const Device = struct {
 
         if (vk.vkCreateDevice(self.physical_device, &device_creation_info, null, &self.logical_device) != vk.VK_SUCCESS) {
             return error.DeviceCreationFailed;
+        }
+        inline for (comptime std.meta.fieldNames(Ext)) |name| {
+            @field(self.ext, name) = @ptrCast(vk.vkGetDeviceProcAddr(self.logical_device, name) orelse return error.MissingDeviceFunction);
         }
     }
     pub fn deinit(self: *Device) void {
@@ -88,6 +119,14 @@ pub const Device = struct {
             if (p.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) return @intCast(i);
         }
         return error.NoGraphicsFamily;
+    }
+    pub fn find_memory_type(self: Device, type_bits: u32, properties: vk.VkMemoryPropertyFlags) !u32 {
+        var memory: vk.VkPhysicalDeviceMemoryProperties = undefined;
+        vk.vkGetPhysicalDeviceMemoryProperties(self.physical_device, &memory);
+        for (memory.memoryTypes[0..memory.memoryTypeCount], 0..) |t, i| {
+            if (type_bits & (@as(u32, 1) << @intCast(i)) != 0 and t.propertyFlags & properties == properties) return @intCast(i);
+        }
+        return error.NoSuitableMemoryType;
     }
     pub fn wait_idle(self: Device) void {
         _ = vk.vkDeviceWaitIdle(self.logical_device);

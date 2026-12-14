@@ -1,15 +1,16 @@
 const vk = @import("vulkan");
 const sdl = @import("sdl");
 const std = @import("std");
-const Window = @import("../lib/window.zig").Window;
-const Device = @import("../lib/device.zig").Device;
+const Window = @import("./window.zig").Window;
+const Device = @import("./device.zig").Device;
+
 pub const Surface = struct {
     handle: vk.VkSurfaceKHR = null,
     capabilities: vk.VkSurfaceCapabilitiesKHR = undefined,
     present_mode: vk.VkPresentModeKHR = vk.VK_PRESENT_MODE_FIFO_KHR,
     format: vk.VkSurfaceFormatKHR = undefined,
     fn init(self: *Surface, instance: vk.VkInstance, device: Device, window: Window, allocator: std.mem.Allocator) !void {
-        if (!sdl.SDL_Vulkan_CreateSurface(window.sdl_window, instance, null, &self.handle)) {
+        if (!sdl.SDL_Vulkan_CreateSurface(window.handle, instance, null, &self.handle)) {
             return error.SurfaceCreationFailed;
         }
         var res: vk.VkResult = vk.VK_SUCCESS;
@@ -59,8 +60,11 @@ pub const Swapchain = struct {
     images: []vk.VkImage = &.{},
     handle: vk.VkSwapchainKHR = null,
     image_views: []vk.VkImageView = &.{},
-    // Uno per immagine: il present non dice quando ha finito di aspettarlo, quindi non si può legare al frame.
     render_finished_semaphores: []vk.VkSemaphore = &.{},
+    depth_format: vk.VkFormat = vk.VK_FORMAT_D32_SFLOAT,
+    depth_image: vk.VkImage = null,
+    depth_memory: vk.VkDeviceMemory = null,
+    depth_view: vk.VkImageView = null,
     fn init(
         self: *Swapchain,
         device: Device,
@@ -75,7 +79,7 @@ pub const Swapchain = struct {
         if (surface_capabilities.currentExtent.width != std.math.maxInt(u32)) {
             self.extents = surface_capabilities.currentExtent;
         } else {
-            _ = sdl.SDL_GetWindowSizeInPixels(window.sdl_window, &w, &h);
+            _ = sdl.SDL_GetWindowSizeInPixels(window.handle, &w, &h);
             self.extents = .{ .width = @intCast(w), .height = @intCast(h) };
         }
 
@@ -170,8 +174,59 @@ pub const Swapchain = struct {
             }
             created_semaphores += 1;
         }
+
+        const depth_creation_info: vk.VkImageCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = vk.VK_IMAGE_TYPE_2D,
+            .format = self.depth_format,
+            .extent = .{ .width = self.extents.width, .height = self.extents.height, .depth = 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk.VK_SAMPLE_COUNT_1_BIT,
+            .tiling = vk.VK_IMAGE_TILING_OPTIMAL,
+            .usage = vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        if (vk.vkCreateImage(device.logical_device, &depth_creation_info, null, &self.depth_image) != vk.VK_SUCCESS) {
+            return error.FailedToCreateDepthImage;
+        }
+        errdefer vk.vkDestroyImage(device.logical_device, self.depth_image, null);
+
+        var requirements: vk.VkMemoryRequirements = undefined;
+        vk.vkGetImageMemoryRequirements(device.logical_device, self.depth_image, &requirements);
+        const alloc_info: vk.VkMemoryAllocateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = requirements.size,
+            .memoryTypeIndex = try device.find_memory_type(requirements.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+        };
+        if (vk.vkAllocateMemory(device.logical_device, &alloc_info, null, &self.depth_memory) != vk.VK_SUCCESS) {
+            return error.FailedToAllocateDepthMemory;
+        }
+        errdefer vk.vkFreeMemory(device.logical_device, self.depth_memory, null);
+        if (vk.vkBindImageMemory(device.logical_device, self.depth_image, self.depth_memory, 0) != vk.VK_SUCCESS) {
+            return error.FailedToBindDepthMemory;
+        }
+
+        const depth_view_creation_info: vk.VkImageViewCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = self.depth_image,
+            .viewType = vk.VK_IMAGE_VIEW_TYPE_2D,
+            .format = self.depth_format,
+            .subresourceRange = .{
+                .aspectMask = vk.VK_IMAGE_ASPECT_DEPTH_BIT,
+                .levelCount = 1,
+                .layerCount = 1,
+            },
+        };
+        if (vk.vkCreateImageView(device.logical_device, &depth_view_creation_info, null, &self.depth_view) != vk.VK_SUCCESS) {
+            return error.FailedToCreateDepthView;
+        }
     }
     pub fn deinit(self: *Swapchain, device: Device, allocator: std.mem.Allocator) void {
+        vk.vkDestroyImageView(device.logical_device, self.depth_view, null);
+        vk.vkDestroyImage(device.logical_device, self.depth_image, null);
+        vk.vkFreeMemory(device.logical_device, self.depth_memory, null);
         for (self.render_finished_semaphores) |s| vk.vkDestroySemaphore(device.logical_device, s, null);
         allocator.free(self.render_finished_semaphores);
         for (self.image_views) |v| vk.vkDestroyImageView(device.logical_device, v, null);
