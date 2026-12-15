@@ -23,6 +23,9 @@ pub const Core = struct {
     event: mx.event.Event = .{},
     delta_time: f32 = 0.0,
     last_ticks: u64 = 0,
+    // Wayland non segnala mai OUT_OF_DATE: il resize va preso dagli eventi SDL.
+    resized: bool = false,
+    world: mx.ecs.World = undefined,
     pub fn init(self: *Core) !void {
         try self.window.init();
         self.info = .{
@@ -59,6 +62,7 @@ pub const Core = struct {
         while (it.next()) |shader| try shader.init(self.allocator, self.io, self.device);
         try self.sampler.init(self.device);
         try self.imgui.init(self.instance, self.window, self.device, self.queue, self.presentation.swapchain, self.presentation.surface.format.format);
+        self.world.init(self.allocator);
     }
 
     pub fn deinit(self: *Core) void {
@@ -74,6 +78,7 @@ pub const Core = struct {
         self.device.deinit();
         vk.vkDestroyInstance(self.instance, null);
         self.window.deinit();
+        self.world.deinit();
         self.running = false;
     }
 
@@ -84,6 +89,7 @@ pub const Core = struct {
         while (self.event.poll()) {
             _ = self.imgui.processEvent(&self.event.handle);
             self.camera.control(self.event);
+            if (self.event.handle.type == sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) self.resized = true;
             if (self.event.quit()) {
                 self.running = false;
             }
@@ -101,11 +107,23 @@ pub const Core = struct {
         if (res != vk.VK_SUCCESS) {
             return error.CannotWaitForFence;
         }
+        if (self.resized) {
+            var w: c_int = 0;
+            var h: c_int = 0;
+            _ = sdl.SDL_GetWindowSizeInPixels(self.window.handle, &w, &h);
+            if (w == 0 or h == 0) return; // minimizzata: extent 0 non valido
+            try self.presentation.recreate(self.window, self.device, self.allocator);
+            self.resized = false;
+        }
         var image_idx: u32 = 0;
         res = vk.vkAcquireNextImageKHR(self.device.logical_device, self.presentation.swapchain.handle, std.math.maxInt(u64), frame.present_complete_semaphore, null, &image_idx);
         switch (res) {
             vk.VK_SUCCESS, vk.VK_SUBOPTIMAL_KHR => {},
-            vk.VK_ERROR_OUT_OF_DATE_KHR => try self.presentation.recreate(self.window, self.device, self.allocator),
+            vk.VK_ERROR_OUT_OF_DATE_KHR => {
+                // image_idx non valido e semaforo non segnalato: salta il frame.
+                self.resized = true;
+                return;
+            },
             else => return error.CannotAcquireNextImage,
         }
 
@@ -137,7 +155,10 @@ pub const Core = struct {
         self.imgui.render(frame);
         try frame.end(image_idx, self.presentation.swapchain);
         try self.queue.submit(frame.command_buffer.handle, frame.present_complete_semaphore, self.presentation.swapchain.render_finished_semaphores[image_idx], frame.draw_fence);
-        try self.queue.present(self.presentation, image_idx, self.presentation.swapchain.render_finished_semaphores[image_idx]);
+        self.queue.present(self.presentation, image_idx, self.presentation.swapchain.render_finished_semaphores[image_idx]) catch |err| switch (err) {
+            error.SwapchainOutOfDate => self.resized = true,
+            else => return err,
+        };
         self.current_frame = (self.current_frame + 1) % mx.command.frame_overlap;
     }
 };

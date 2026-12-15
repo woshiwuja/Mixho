@@ -28,9 +28,9 @@ pub fn main(init: std.process.Init) !void {
     defer arena.deinit();
     var app: App = .{ .gpa = init.gpa, .core = .{ .allocator = arena.allocator(), .io = init.io, .window = .{ .width = 800, .height = 600, .title = "Mixho" } } };
     app.core.camera = .{ .y = 0.3, .z = 2.5, .pitch = -0.15 };
-    app.core.world = mx.World(&.{
-        mx.camera.Camera,
-    });
+    app.core.world = .{
+        .allocator = arena.allocator(),
+    };
     try app.init();
     defer app.deinit();
 
