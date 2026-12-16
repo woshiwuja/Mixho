@@ -325,8 +325,8 @@ pub const FrameData = struct {
         const stage: vk.VkShaderStageFlagBits = @backingInt(shader.stage);
         dev.ext.vkCmdBindShadersEXT.?(self.command_buffer.handle, 1, &stage, &shader.handle);
     }
-    pub fn pushConstants(self: *FrameData, shader: Shader, data: []const u8) void {
-        vk.vkCmdPushConstants(self.command_buffer.handle, shader.layout, shader.stage.resourceStages(), 0, @intCast(data.len), data.ptr);
+    pub fn pushConstants(self: *FrameData, shader: Shader, offset: u32, data: []const u8) void {
+        vk.vkCmdPushConstants(self.command_buffer.handle, shader.layout, shader.stage.resourceStages(), offset, @intCast(data.len), data.ptr);
     }
     // Push descriptor: le texture finiscono nel command buffer, ai binding 0..textures.len-1 del set 0.
     pub fn bindTextures(self: *FrameData, shader: Shader, textures: []const Texture, sampler: Sampler) void {

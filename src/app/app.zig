@@ -16,8 +16,8 @@ pub const App = struct {
         try Stylized.addShaders(&self.core);
         try self.core.init();
 
-        try self.cube.spawn(&self.core);
-        try self.knight.spawn(&self.core.world);
+        try self.cube.spawn(&self.core, &self.stylized);
+        try self.knight.spawn(&self.core.world, &self.stylized);
         try self.stylized.spawn(&self.core.world);
 
         _ = try self.core.world.addSystem(.ui, cameraPanel, mx.ecs.Q);
@@ -32,9 +32,7 @@ pub const App = struct {
             self.core.poll();
             const extents = self.core.presentation.swapchain.extents;
             const aspect = @as(f32, @floatFromInt(extents.width)) / @as(f32, @floatFromInt(@max(extents.height, 1)));
-            self.stylized.updateScene(&self.cube.params, self.core.camera, aspect);
-            self.stylized.updateScene(&self.knight.params, self.core.camera, aspect);
-            self.stylized.update(self.core.camera);
+            self.stylized.update(self.core.camera, aspect);
             try self.core.update();
         }
     }

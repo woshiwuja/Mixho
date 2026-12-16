@@ -1,8 +1,9 @@
+// model: dal Transform dell'entità (offset 0), il resto è condiviso.
 struct SceneParams
 {
+    float4x4 model;
     float4x4 viewProj;
     float4x4 view;
-    float4x4 model;
     float3   lightDir;   // luce direzionale, per iniziare
     float    ambient;
 };

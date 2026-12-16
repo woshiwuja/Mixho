@@ -7,6 +7,12 @@ pub const Transform = struct {
     position: za.Vec3 = za.Vec3.zero(),
     rotation: za.Vec3 = za.Vec3.zero(),
     scale: za.Vec3 = za.Vec3.one(),
+
+    pub fn matrix(self: Transform) za.Mat4 {
+        return za.Mat4.fromTranslate(self.position)
+            .mul(za.Mat4.fromEulerAngles(self.rotation))
+            .mul(za.Mat4.fromScale(self.scale));
+    }
 };
 pub const Velocity = struct {
     value: za.Vec3 = za.Vec3.zero(),
@@ -22,6 +28,7 @@ pub fn moveSystem(world: *ecs.World, it: *ecs.World.Iterator) !void {
         t.position = t.position.add(v.value.scale(core.delta_time));
     }
 }
+
 pub fn moveUI(world: *ecs.World, it: *ecs.World.Iterator) !void {
     _ = ig.igBegin("Move", null, 0);
     while (it.next()) |e| {

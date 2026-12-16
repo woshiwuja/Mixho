@@ -6,7 +6,6 @@ const App = @import("app.zig").App;
 pub const SceneParams = extern struct {
     view_proj: mx.common.Mat4 = identity,
     view: mx.common.Mat4 = identity,
-    model: mx.common.Mat4 = identity,
     light_dir: [3]f32 = .{ -0.4, -0.8, -0.5 },
     ambient: f32 = 0.15,
 };
@@ -32,12 +31,11 @@ pub const identity: mx.common.Mat4 = .{
 pub const scene_shaders: []const []const u8 = &.{ "scene_vert", "scene_frag" };
 
 pub const Stylized = struct {
-    light_dir: [3]f32 = .{ -0.4, -0.8, -0.5 },
-    ambient: f32 = 0.15,
+    scene: SceneParams = .{},
     composite: CompositeParams = .{},
 
     pub fn addShaders(core: *mx.core.Core) !void {
-        try App.addShaders(core, "scene", "zig-out/shaders/stylized_scene.spv", @sizeOf(SceneParams), 1);
+        try App.addShaders(core, "scene", "zig-out/shaders/stylized_scene.spv", mx.render.model_size + @sizeOf(SceneParams), 1);
         try core.shaders.put(core.allocator, "composite", .{
             .path = "zig-out/shaders/stylized_composite.spv",
             .entry = "compMain",
@@ -59,24 +57,23 @@ pub const Stylized = struct {
         _ = try world.addSystem(.ui, panelSystem, mx.ecs.Q);
     }
 
-    pub fn update(self: *Stylized, camera: mx.camera.Camera) void {
+    pub fn update(self: *Stylized, camera: mx.camera.Camera, aspect: f32) void {
         self.composite.near = camera.near;
         self.composite.far = camera.far;
+        self.scene.view_proj = camera.view_projection(aspect);
+        self.scene.view = camera.view().data;
     }
 
-    pub fn updateScene(self: Stylized, params: *SceneParams, camera: mx.camera.Camera, aspect: f32) void {
-        params.view_proj = camera.view_projection(aspect);
-        params.view = camera.view().data;
-        params.light_dir = self.light_dir;
-        params.ambient = self.ambient;
+    pub fn sceneRenderable(self: *Stylized) mx.render.Renderable {
+        return .{ .shaders = scene_shaders, .push_constants = std.mem.asBytes(&self.scene) };
     }
 
     pub fn panel(self: *Stylized) void {
         const comp = &self.composite;
         _ = ig.igBegin("Stylized", null, ig.ImGuiWindowFlags_AlwaysAutoResize);
         ig.igSeparatorText("Scene");
-        _ = ig.igDragFloat3("light dir", &self.light_dir, 0.01, -1, 1, "%.2f", 0);
-        _ = ig.igDragFloat("ambient", &self.ambient, 0.005, 0, 1, "%.3f", ig.ImGuiSliderFlags_AlwaysClamp);
+        _ = ig.igDragFloat3("light dir", &self.scene.light_dir, 0.01, -1, 1, "%.2f", 0);
+        _ = ig.igDragFloat("ambient", &self.scene.ambient, 0.005, 0, 1, "%.3f", ig.ImGuiSliderFlags_AlwaysClamp);
         ig.igSeparatorText("Composite");
         _ = ig.igDragFloat("levels", &comp.levels, 0.05, 2, 16, "%.0f", ig.ImGuiSliderFlags_AlwaysClamp);
         _ = ig.igColorEdit3("shadow tint", &comp.shadow_tint, 0);

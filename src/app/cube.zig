@@ -35,15 +35,11 @@ const indices = blk: {
 };
 
 pub const Cube = struct {
-    params: stylized.SceneParams = .{},
-
-    pub fn spawn(self: *Cube, core: *mx.core.Core) !void {
+    pub fn spawn(_: *Cube, core: *mx.core.Core, style: *stylized.Stylized) !void {
         const entity = core.world.new();
-        try core.world.add(entity, mx.render.Renderable{
-            .shaders = stylized.scene_shaders,
-            .push_constants = std.mem.asBytes(&self.params),
-        });
+        try core.world.add(entity, style.sceneRenderable());
         try core.world.add(entity, try model(core));
+        try core.world.add(entity, mx.transform.Transform{});
     }
 
     fn model(core: *mx.core.Core) !mx.model.Model {
