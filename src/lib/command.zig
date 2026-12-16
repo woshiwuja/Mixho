@@ -3,6 +3,8 @@ pub const frame_overlap: u32 = 2;
 pub const transient = vk.VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 pub const reset = vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 pub const Swapchain = @import("./presentation.zig").Swapchain;
+pub const RenderTarget = @import("./presentation.zig").RenderTarget;
+pub const GBuffer = @import("./presentation.zig").GBuffer;
 pub const Shader = @import("./shader.zig").Shader;
 pub const Buffer = @import("./buffer.zig").Buffer;
 pub const Vertex = @import("./buffer.zig").Vertex;
@@ -69,86 +71,78 @@ pub const FrameData = struct {
         vk.vkDestroyCommandPool(dev.logical_device, self.command_pool, null);
     }
 
-    pub fn begin(self: *FrameData, image_idx: u32, swapchain: Swapchain, dev: Device) !void {
+    pub fn begin(self: *FrameData, gbuffer: GBuffer, dev: Device) !void {
         const begin_info: vk.VkCommandBufferBeginInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         };
-        if (vk.vkBeginCommandBuffer(self.command_buffer.handle, &begin_info) != vk.VK_SUCCESS) {
+        const cmd = self.command_buffer.handle;
+        if (vk.vkBeginCommandBuffer(cmd, &begin_info) != vk.VK_SUCCESS) {
             return error.CannotBeginCommandBuffer;
         }
 
+        for (gbuffer.colors()) |image| {
+            transitionImageLayout(
+                cmd,
+                image,
+                vk.VK_IMAGE_LAYOUT_UNDEFINED,
+                vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                0,
+                vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                vk.VK_IMAGE_ASPECT_COLOR_BIT,
+            );
+        }
         transitionImageLayout(
-            self.command_buffer.handle,
-            swapchain.images[image_idx],
-            vk.VK_IMAGE_LAYOUT_UNDEFINED,
-            vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            0,
-            vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            vk.VK_IMAGE_ASPECT_COLOR_BIT,
-        );
-        transitionImageLayout(
-            self.command_buffer.handle,
-            swapchain.depth_image,
+            cmd,
+            gbuffer.depth.handle,
             vk.VK_IMAGE_LAYOUT_UNDEFINED,
             vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            0,
             vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            vk.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             vk.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             vk.VK_IMAGE_ASPECT_DEPTH_BIT,
         );
 
-        const attachment_info: vk.VkRenderingAttachmentInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-            .imageView = swapchain.image_views[image_idx],
-            .imageLayout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
-            .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
-            .clearValue = .{ .color = .{ .float32 = .{ 0.0, 0.0, 0.0, 1.0 } } },
-        };
+        var color_attachments: [3]vk.VkRenderingAttachmentInfo = undefined;
+        for (&color_attachments, [_]vk.VkImageView{ gbuffer.albedo.view, gbuffer.light.view, gbuffer.normal.view }) |*attachment, view| {
+            attachment.* = .{
+                .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                .imageView = view,
+                .imageLayout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
+                .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
+                .clearValue = .{ .color = .{ .float32 = .{ 0.0, 0.0, 0.0, 1.0 } } },
+            };
+        }
         const depth_attachment_info: vk.VkRenderingAttachmentInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-            .imageView = swapchain.depth_view,
+            .imageView = gbuffer.depth.view,
             .imageLayout = vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
             .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
-            .storeOp = vk.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+            .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
             .clearValue = .{ .depthStencil = .{ .depth = 1.0, .stencil = 0 } },
         };
         const rendering_info: vk.VkRenderingInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_INFO,
             .renderArea = .{
-                .extent = swapchain.extents,
+                .extent = gbuffer.extent,
                 .offset = .{ .x = 0, .y = 0 },
             },
             .layerCount = 1,
-            .colorAttachmentCount = 1,
-            .pColorAttachments = &attachment_info,
+            .colorAttachmentCount = color_attachments.len,
+            .pColorAttachments = &color_attachments,
             .pDepthAttachment = &depth_attachment_info,
         };
-        vk.vkCmdBeginRendering(self.command_buffer.handle, &rendering_info);
+        vk.vkCmdBeginRendering(cmd, &rendering_info);
 
-        const viewport: vk.VkViewport = .{
-            .x = 0.0,
-            .y = 0.0,
-            .width = @floatFromInt(swapchain.extents.width),
-            .height = @floatFromInt(swapchain.extents.height),
-            .minDepth = 0.0,
-            .maxDepth = 1.0,
-        };
-        const scissor: vk.VkRect2D = .{ .offset = .{ .x = 0, .y = 0 }, .extent = swapchain.extents };
-
-        // Con gli shader object tutto lo stato è dinamico e va impostato prima di ogni draw.
-        // ponytail: stato fisso (quello della vecchia pipeline); spostarlo su Shader quando uno shader ne vuole uno diverso
-        const cmd = self.command_buffer.handle;
-        vk.vkCmdSetViewportWithCount(cmd, 1, &viewport);
-        vk.vkCmdSetScissorWithCount(cmd, 1, &scissor);
+        self.setViewport(gbuffer.extent);
         vk.vkCmdSetRasterizerDiscardEnable(cmd, vk.VK_FALSE);
         vk.vkCmdSetPrimitiveTopology(cmd, vk.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
         vk.vkCmdSetPrimitiveRestartEnable(cmd, vk.VK_FALSE);
         vk.vkCmdSetCullMode(cmd, vk.VK_CULL_MODE_BACK_BIT);
-        vk.vkCmdSetFrontFace(cmd, vk.VK_FRONT_FACE_CLOCKWISE);
+        vk.vkCmdSetFrontFace(cmd, vk.VK_FRONT_FACE_COUNTER_CLOCKWISE);
         vk.vkCmdSetDepthTestEnable(cmd, vk.VK_TRUE);
         vk.vkCmdSetDepthWriteEnable(cmd, vk.VK_TRUE);
         vk.vkCmdSetDepthCompareOp(cmd, vk.VK_COMPARE_OP_LESS);
@@ -159,12 +153,153 @@ pub const FrameData = struct {
         const sample_mask: vk.VkSampleMask = 0xFFFFFFFF;
         dev.ext.vkCmdSetSampleMaskEXT.?(cmd, vk.VK_SAMPLE_COUNT_1_BIT, &sample_mask);
         dev.ext.vkCmdSetAlphaToCoverageEnableEXT.?(cmd, vk.VK_FALSE);
-        const blend_enable: vk.VkBool32 = vk.VK_FALSE;
-        dev.ext.vkCmdSetColorBlendEnableEXT.?(cmd, 0, 1, &blend_enable);
-        const write_mask: vk.VkColorComponentFlags = vk.VK_COLOR_COMPONENT_R_BIT | vk.VK_COLOR_COMPONENT_G_BIT |
-            vk.VK_COLOR_COMPONENT_B_BIT | vk.VK_COLOR_COMPONENT_A_BIT;
-        dev.ext.vkCmdSetColorWriteMaskEXT.?(cmd, 0, 1, &write_mask);
+        setColorOutputs(cmd, dev, color_attachments.len);
         dev.ext.vkCmdSetVertexInputEXT.?(cmd, 0, null, 0, null);
+    }
+
+    pub fn composite(self: *FrameData, gbuffer: GBuffer, target: RenderTarget.Frame) void {
+        const cmd = self.command_buffer.handle;
+        vk.vkCmdEndRendering(cmd);
+
+        for (gbuffer.colors()) |image| {
+            transitionImageLayout(
+                cmd,
+                image,
+                vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                vk.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                vk.VK_IMAGE_ASPECT_COLOR_BIT,
+            );
+        }
+        transitionImageLayout(
+            cmd,
+            gbuffer.depth.handle,
+            vk.VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            vk.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            vk.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            vk.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | vk.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            vk.VK_IMAGE_ASPECT_DEPTH_BIT,
+        );
+        transitionImageLayout(
+            cmd,
+            target.color.handle,
+            vk.VK_IMAGE_LAYOUT_UNDEFINED,
+            vk.VK_IMAGE_LAYOUT_GENERAL,
+            0,
+            vk.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            vk.VK_IMAGE_ASPECT_COLOR_BIT,
+        );
+    }
+
+    fn setViewport(self: *FrameData, extent: vk.VkExtent2D) void {
+        const viewport: vk.VkViewport = .{
+            .x = 0.0,
+            .y = 0.0,
+            .width = @floatFromInt(extent.width),
+            .height = @floatFromInt(extent.height),
+            .minDepth = 0.0,
+            .maxDepth = 1.0,
+        };
+        const scissor: vk.VkRect2D = .{ .offset = .{ .x = 0, .y = 0 }, .extent = extent };
+        vk.vkCmdSetViewportWithCount(self.command_buffer.handle, 1, &viewport);
+        vk.vkCmdSetScissorWithCount(self.command_buffer.handle, 1, &scissor);
+    }
+
+    fn setColorOutputs(cmd: vk.VkCommandBuffer, dev: Device, comptime count: u32) void {
+        const blend_enable: [count]vk.VkBool32 = @splat(vk.VK_FALSE);
+        dev.ext.vkCmdSetColorBlendEnableEXT.?(cmd, 0, count, &blend_enable);
+        const write_mask: [count]vk.VkColorComponentFlags = @splat(vk.VK_COLOR_COMPONENT_R_BIT | vk.VK_COLOR_COMPONENT_G_BIT |
+            vk.VK_COLOR_COMPONENT_B_BIT | vk.VK_COLOR_COMPONENT_A_BIT);
+        dev.ext.vkCmdSetColorWriteMaskEXT.?(cmd, 0, count, &write_mask);
+    }
+
+    pub fn blit(self: *FrameData, target: RenderTarget.Frame, image_idx: u32, swapchain: Swapchain) void {
+        const cmd = self.command_buffer.handle;
+        transitionImageLayout(
+            cmd,
+            target.color.handle,
+            vk.VK_IMAGE_LAYOUT_GENERAL,
+            vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            vk.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+            vk.VK_ACCESS_2_TRANSFER_READ_BIT,
+            vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            vk.VK_IMAGE_ASPECT_COLOR_BIT,
+        );
+        transitionImageLayout(
+            cmd,
+            swapchain.images[image_idx],
+            vk.VK_IMAGE_LAYOUT_UNDEFINED,
+            vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            0,
+            vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            vk.VK_IMAGE_ASPECT_COLOR_BIT,
+        );
+
+        const subresource: vk.VkImageSubresourceLayers = .{
+            .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+        const region: vk.VkImageBlit2 = .{
+            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
+            .srcSubresource = subresource,
+            .srcOffsets = .{ .{ .x = 0, .y = 0, .z = 0 }, .{ .x = @intCast(target.extent.width), .y = @intCast(target.extent.height), .z = 1 } },
+            .dstSubresource = subresource,
+            .dstOffsets = .{ .{ .x = 0, .y = 0, .z = 0 }, .{ .x = @intCast(swapchain.extents.width), .y = @intCast(swapchain.extents.height), .z = 1 } },
+        };
+        const blit_info: vk.VkBlitImageInfo2 = .{
+            .sType = vk.VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
+            .srcImage = target.color.handle,
+            .srcImageLayout = vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            .dstImage = swapchain.images[image_idx],
+            .dstImageLayout = vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .regionCount = 1,
+            .pRegions = &region,
+            .filter = vk.VK_FILTER_NEAREST,
+        };
+        vk.vkCmdBlitImage2(cmd, &blit_info);
+
+        transitionImageLayout(
+            cmd,
+            swapchain.images[image_idx],
+            vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            vk.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            vk.VK_IMAGE_ASPECT_COLOR_BIT,
+        );
+
+        const attachment_info: vk.VkRenderingAttachmentInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            .imageView = swapchain.image_views[image_idx],
+            .imageLayout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_LOAD,
+            .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
+        };
+        const rendering_info: vk.VkRenderingInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_RENDERING_INFO,
+            .renderArea = .{
+                .extent = swapchain.extents,
+                .offset = .{ .x = 0, .y = 0 },
+            },
+            .layerCount = 1,
+            .colorAttachmentCount = 1,
+            .pColorAttachments = &attachment_info,
+        };
+        vk.vkCmdBeginRendering(cmd, &rendering_info);
     }
 
     pub fn end(self: *FrameData, image_idx: u32, swapchain: Swapchain) !void {
@@ -191,28 +326,40 @@ pub const FrameData = struct {
         dev.ext.vkCmdBindShadersEXT.?(self.command_buffer.handle, 1, &stage, &shader.handle);
     }
     pub fn pushConstants(self: *FrameData, shader: Shader, data: []const u8) void {
-        vk.vkCmdPushConstants(self.command_buffer.handle, shader.layout, vk.VK_SHADER_STAGE_ALL_GRAPHICS, 0, @intCast(data.len), data.ptr);
+        vk.vkCmdPushConstants(self.command_buffer.handle, shader.layout, shader.stage.resourceStages(), 0, @intCast(data.len), data.ptr);
     }
     // Push descriptor: le texture finiscono nel command buffer, ai binding 0..textures.len-1 del set 0.
     pub fn bindTextures(self: *FrameData, shader: Shader, textures: []const Texture, sampler: Sampler) void {
+        var views: [max_textures]vk.VkImageView = undefined;
+        const count = @min(textures.len, max_textures);
+        for (textures[0..count], views[0..count]) |texture, *view| {
+            view.* = texture.view;
+        }
+        self.bindImages(shader, views[0..count], &.{}, sampler);
+    }
+    pub fn bindImages(self: *FrameData, shader: Shader, views: []const vk.VkImageView, storage: []const vk.VkImageView, sampler: Sampler) void {
         var images: [max_textures]vk.VkDescriptorImageInfo = undefined;
         var writes: [max_textures]vk.VkWriteDescriptorSet = undefined;
-        const count = @min(textures.len, max_textures);
-        for (textures[0..count], images[0..count], writes[0..count], 0..) |texture, *image, *write, i| {
+        const count = @min(views.len + storage.len, max_textures);
+        for (images[0..count], writes[0..count], 0..) |*image, *write, i| {
+            const sampled = i < views.len;
             image.* = .{
-                .sampler = sampler.handle,
-                .imageView = texture.view,
-                .imageLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                .sampler = if (sampled) sampler.handle else null,
+                .imageView = if (sampled) views[i] else storage[i - views.len],
+                .imageLayout = if (sampled) vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL else vk.VK_IMAGE_LAYOUT_GENERAL,
             };
             write.* = .{
                 .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                 .dstBinding = @intCast(i),
                 .descriptorCount = 1,
-                .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                .descriptorType = if (sampled) vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER else vk.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                 .pImageInfo = image,
             };
         }
-        vk.vkCmdPushDescriptorSet(self.command_buffer.handle, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, shader.layout, 0, @intCast(count), &writes);
+        vk.vkCmdPushDescriptorSet(self.command_buffer.handle, shader.stage.bindPoint(), shader.layout, 0, @intCast(count), &writes);
+    }
+    pub fn dispatch(self: *FrameData, x: u32, y: u32, z: u32) void {
+        vk.vkCmdDispatch(self.command_buffer.handle, x, y, z);
     }
     pub fn setCullMode(self: *FrameData, mode: CullMode) void {
         vk.vkCmdSetCullMode(self.command_buffer.handle, @backingInt(mode));

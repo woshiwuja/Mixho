@@ -36,6 +36,10 @@
             .url = "git+https://github.com/kooparse/zalgebra#b5ebfef29a76fffdf1bc5424ac4c9f49fe323df2",
             .hash = "zalgebra-0.0.0-aaiVSn6AAQB8nPn_r_w4B679hFolc1a8IjNvSjpQMVzC",
         },
+        .assimp = .{
+            .url = "git+https://github.com/assimp/assimp?ref=v6.0.6#a79ff6bbce54d3e01186a918dc6374ed55317426",
+            .hash = "N-V-__8AADOHqg5w2oyVIinK3Fs2IMwzclYvgB6JqWfLzyl1",
+        },
     },
     .paths = .{
         "build.zig",

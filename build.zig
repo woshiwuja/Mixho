@@ -80,6 +80,8 @@ pub fn build(b: *std.Build) void {
     c_mod.addLibraryPath(b.path(sdl_deps ++ "/sdl3-build"));
     c_mod.addRPath(b.path(sdl_deps ++ "/sdl3-build"));
     c_mod.linkSystemLibrary("SDL3", .{});
+    const assimp_mod = addAssimp(b, target, optimize);
+
     // ponytail: stesso modulo sotto tre nomi, così @import("vulkan"), @import("sdl") e @import("imgui") restano separati nel codice
     const vulkan = c_mod;
     const sdl = c_mod;
@@ -103,6 +105,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sdl", .module = sdl },
             .{ .name = "imgui", .module = imgui },
             .{ .name = "zalgebra", .module = zalgebra },
+            .{ .name = "assimp", .module = assimp_mod },
         },
     });
 
@@ -175,10 +178,32 @@ pub fn build(b: *std.Build) void {
         const name = b.dupe(entry.name[0 .. entry.name.len - ".slang".len]);
         const cmd = b.addRunFile(slangc);
         cmd.addFileArg(b.path(b.fmt("assets/shaders/{s}", .{entry.name})));
-        cmd.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_4", "-emit-spirv-directly", "-fvk-use-entrypoint-name", "-entry", "vertMain", "-entry", "fragMain", "-o" });
+        cmd.addArgs(&.{ "-target", "spirv", "-profile", "spirv_1_4", "-emit-spirv-directly", "-fvk-use-entrypoint-name", "-o" });
         const spv = cmd.addOutputFileArg(b.fmt("{s}.spv", .{name}));
         const install = b.addInstallFile(spv, b.fmt("shaders/{s}.spv", .{name}));
         shaders_step.dependOn(&install.step);
+        b.getInstallStep().dependOn(&install.step);
+    }
+
+    const blender = b.option([]const u8, "blender", "Eseguibile di Blender per esportare i .blend in glTF") orelse "blender-5.3.1-linux-x64/blender";
+    const models_step = b.step("models", "Export .blend models to glTF binary");
+    var model_dir = b.root.openDir(io, "assets/models", .{ .iterate = true }) catch |err|
+        std.debug.panic("assets/models: {t}", .{err});
+    defer model_dir.close(io);
+    var model_it = model_dir.iterate();
+    while (model_it.next(io) catch |err| std.debug.panic("assets/models: {t}", .{err})) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".blend")) {
+            continue;
+        }
+        const name = b.dupe(entry.name[0 .. entry.name.len - ".blend".len]);
+        const cmd = b.addSystemCommand(&.{blender});
+        cmd.addArg("--background");
+        cmd.addFileArg(b.path(b.fmt("assets/models/{s}", .{entry.name})));
+        cmd.addArgs(&.{ "--python-expr", "import bpy, sys; bpy.ops.export_scene.gltf(filepath=sys.argv[-1], export_format='GLB', export_apply=True)", "--" });
+        const glb = cmd.addOutputFileArg(b.fmt("{s}.glb", .{name}));
+        _ = cmd.captureStdOut(.{});
+        const install = b.addInstallFile(glb, b.fmt("models/{s}.glb", .{name}));
+        models_step.dependOn(&install.step);
         b.getInstallStep().dependOn(&install.step);
     }
 
@@ -248,4 +273,101 @@ pub fn build(b: *std.Build) void {
     //
     // Lastly, the Zig build system is relatively simple and self-contained,
     // and reading its source code will allow you to master it.
+}
+
+fn addAssimp(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    const dep = b.dependency("assimp", .{});
+    const generated = b.addWriteFiles();
+    _ = generated.addCopyFile(dep.path("contrib/zlib/zconf.h.included"), "zconf.h");
+    _ = generated.add("assimp/revision.h",
+        \\#ifndef ASSIMP_REVISION_H_INC
+        \\#define ASSIMP_REVISION_H_INC
+        \\#define GitVersion 0x0
+        \\#define GitBranch "v6.0.6"
+        \\#define VER_MAJOR 6
+        \\#define VER_MINOR 0
+        \\#define VER_PATCH 6
+        \\#define VER_BUILD 0
+        \\#endif
+        \\
+    );
+    const config = b.addConfigHeader(.{
+        .style = .{ .cmake = dep.path("include/assimp/config.h.in") },
+        .include_path = "assimp/config.h",
+    }, .{ .ASSIMP_DOUBLE_PRECISION = null });
+
+    const translate = b.addTranslateC(.{
+        .root_source_file = b.path("src/assimp.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    translate.addConfigHeader(config);
+    translate.addIncludePath(dep.path("include"));
+    translate.addIncludePath(dep.path("contrib/stb"));
+    const mod = translate.createModule();
+    mod.link_libcpp = true;
+    mod.addConfigHeader(config);
+    for ([_][]const u8{ "include", "code", ".", "contrib", "contrib/rapidjson/include", "contrib/unzip", "contrib/zlib", "contrib/utf8cpp/source", "contrib/pugixml/src", "contrib/stb" }) |dir| {
+        mod.addIncludePath(dep.path(dir));
+    }
+    mod.addIncludePath(generated.getDirectory());
+
+    const importers = [_][]const u8{
+        "3DS",     "3D",   "3MF",     "AC",  "AMF", "ASE",      "ASSBIN", "B3D",     "BLEND", "BVH",
+        "C4D",     "COB",  "COLLADA", "CSM", "DXF", "FBX",      "GLTF1",  "HMP",     "IFC",   "IQM",
+        "IRRMESH", "IRR",  "LWO",     "LWS", "M3D", "MD2",      "MD3",    "MD5",     "MDC",   "MDL",
+        "MMD",     "MS3D", "NDO",     "NFF", "OBJ", "OFF",      "OGRE",   "OPENGEX", "PLY",   "Q3BSP",
+        "Q3D",     "RAW",  "SIB",     "SMD", "STL", "TERRAGEN", "USD",    "X3D",     "XGL",   "X",
+    };
+    var flags: std.ArrayList([]const u8) = .empty;
+    flags.appendSlice(b.allocator, &.{
+        "-std=c++17",
+        "-fno-sanitize=undefined",
+        "-DASSIMP_BUILD_NO_EXPORT",
+        "-DRAPIDJSON_HAS_STDSTRING=1",
+        "-DRAPIDJSON_NOMEMBERITERATORCLASS",
+    }) catch @panic("OOM");
+    for (importers) |name| {
+        flags.append(b.allocator, b.fmt("-DASSIMP_BUILD_NO_{s}_IMPORTER", .{name})) catch @panic("OOM");
+    }
+    mod.addCSourceFiles(.{
+        .root = dep.path("code"),
+        .flags = flags.items,
+        .files = &.{
+            "Common/Assimp.cpp",                         "Common/DefaultLogger.cpp",                    "Common/Compression.cpp",
+            "Common/BaseImporter.cpp",                   "Common/BaseProcess.cpp",                      "Common/PostStepRegistry.cpp",
+            "Common/ImporterRegistry.cpp",               "Common/DefaultIOStream.cpp",                  "Common/IOSystem.cpp",
+            "Common/DefaultIOSystem.cpp",                "Common/ZipArchiveIOSystem.cpp",               "Common/Importer.cpp",
+            "Common/SGSpatialSort.cpp",                  "Common/VertexTriangleAdjacency.cpp",          "Common/SpatialSort.cpp",
+            "Common/SceneCombiner.cpp",                  "Common/ScenePreprocessor.cpp",                "Common/SkeletonMeshBuilder.cpp",
+            "Common/StandardShapes.cpp",                 "Common/TargetAnimation.cpp",                  "Common/RemoveComments.cpp",
+            "Common/Subdivision.cpp",                    "Common/scene.cpp",                            "Common/Bitmap.cpp",
+            "Common/Version.cpp",                        "Common/CreateAnimMesh.cpp",                   "Common/simd.cpp",
+            "Common/material.cpp",                       "Common/AssertHandler.cpp",                    "Common/Exceptional.cpp",
+            "Common/Base64.cpp",                         "CApi/CInterfaceIOWrapper.cpp",                "Material/MaterialSystem.cpp",
+            "Geometry/GeometryUtils.cpp",                "AssetLib/glTF2/glTF2Importer.cpp",            "AssetLib/glTFCommon/glTFCommon.cpp",
+            "PostProcessing/ArmaturePopulate.cpp",       "PostProcessing/CalcTangentsProcess.cpp",      "PostProcessing/ComputeUVMappingProcess.cpp",
+            "PostProcessing/ConvertToLHProcess.cpp",     "PostProcessing/DeboneProcess.cpp",            "PostProcessing/DropFaceNormalsProcess.cpp",
+            "PostProcessing/EmbedTexturesProcess.cpp",   "PostProcessing/FindDegenerates.cpp",          "PostProcessing/FindInstancesProcess.cpp",
+            "PostProcessing/FindInvalidDataProcess.cpp", "PostProcessing/FixNormalsStep.cpp",           "PostProcessing/GenBoundingBoxesProcess.cpp",
+            "PostProcessing/GenFaceNormalsProcess.cpp",  "PostProcessing/GenVertexNormalsProcess.cpp",  "PostProcessing/ImproveCacheLocality.cpp",
+            "PostProcessing/JoinVerticesProcess.cpp",    "PostProcessing/LimitBoneWeightsProcess.cpp",  "PostProcessing/MakeVerboseFormat.cpp",
+            "PostProcessing/OptimizeGraph.cpp",          "PostProcessing/OptimizeMeshes.cpp",           "PostProcessing/PretransformVertices.cpp",
+            "PostProcessing/ProcessHelper.cpp",          "PostProcessing/RemoveRedundantMaterials.cpp", "PostProcessing/RemoveVCProcess.cpp",
+            "PostProcessing/ScaleProcess.cpp",           "PostProcessing/SortByPTypeProcess.cpp",       "PostProcessing/SplitByBoneCountProcess.cpp",
+            "PostProcessing/SplitLargeMeshes.cpp",       "PostProcessing/TextureTransform.cpp",         "PostProcessing/TriangulateProcess.cpp",
+            "PostProcessing/ValidateDataStructure.cpp",
+        },
+    });
+    mod.addCSourceFiles(.{
+        .root = dep.path("contrib"),
+        .flags = &.{ "-std=gnu99", "-fno-sanitize=undefined", "-DZ_HAVE_UNISTD_H" },
+        .files = &.{
+            "unzip/ioapi.c",  "unzip/unzip.c",  "zlib/adler32.c", "zlib/compress.c", "zlib/crc32.c",
+            "zlib/deflate.c", "zlib/infback.c", "zlib/inffast.c", "zlib/inflate.c",  "zlib/inftrees.c",
+            "zlib/trees.c",   "zlib/uncompr.c", "zlib/zutil.c",
+        },
+    });
+    mod.addCSourceFile(.{ .file = b.path("src/stb_image.c"), .flags = &.{"-fno-sanitize=undefined"} });
+    return mod;
 }

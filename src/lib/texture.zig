@@ -100,76 +100,41 @@ pub const Texture = struct {
     }
 
     fn upload(self: *Texture, dev: Device, queue: Queue, staging: Buffer, width: u32, height: u32) !void {
-        const pool_info: vk.VkCommandPoolCreateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            .flags = vk.VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
-            .queueFamilyIndex = queue.family,
+        const Upload = struct {
+            image: vk.VkImage,
+            staging: vk.VkBuffer,
+            width: u32,
+            height: u32,
+            fn record(job: @This(), cmd: vk.VkCommandBuffer) void {
+                transitionImageLayout(
+                    cmd,
+                    job.image,
+                    vk.VK_IMAGE_LAYOUT_UNDEFINED,
+                    vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    0,
+                    vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    vk.VK_PIPELINE_STAGE_2_NONE,
+                    vk.VK_PIPELINE_STAGE_2_COPY_BIT,
+                    vk.VK_IMAGE_ASPECT_COLOR_BIT,
+                );
+                const region: vk.VkBufferImageCopy = .{
+                    .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
+                    .imageExtent = .{ .width = job.width, .height = job.height, .depth = 1 },
+                };
+                vk.vkCmdCopyBufferToImage(cmd, job.staging, job.image, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+                transitionImageLayout(
+                    cmd,
+                    job.image,
+                    vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    vk.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    vk.VK_PIPELINE_STAGE_2_COPY_BIT,
+                    vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    vk.VK_IMAGE_ASPECT_COLOR_BIT,
+                );
+            }
         };
-        var pool: vk.VkCommandPool = null;
-        if (vk.vkCreateCommandPool(dev.logical_device, &pool_info, null, &pool) != vk.VK_SUCCESS) {
-            return error.CannotCreateCommandPool;
-        }
-        defer vk.vkDestroyCommandPool(dev.logical_device, pool, null);
-
-        const buffer_info: vk.VkCommandBufferAllocateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            .commandPool = pool,
-            .level = vk.VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-            .commandBufferCount = 1,
-        };
-        var cmd: vk.VkCommandBuffer = null;
-        if (vk.vkAllocateCommandBuffers(dev.logical_device, &buffer_info, &cmd) != vk.VK_SUCCESS) {
-            return error.CannotAllocateBuffer;
-        }
-        const begin_info: vk.VkCommandBufferBeginInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        };
-        if (vk.vkBeginCommandBuffer(cmd, &begin_info) != vk.VK_SUCCESS) {
-            return error.CannotBeginCommandBuffer;
-        }
-
-        transitionImageLayout(
-            cmd,
-            self.image,
-            vk.VK_IMAGE_LAYOUT_UNDEFINED,
-            vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0,
-            vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            vk.VK_PIPELINE_STAGE_2_NONE,
-            vk.VK_PIPELINE_STAGE_2_COPY_BIT,
-            vk.VK_IMAGE_ASPECT_COLOR_BIT,
-        );
-        const region: vk.VkBufferImageCopy = .{
-            .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
-            .imageExtent = .{ .width = width, .height = height, .depth = 1 },
-        };
-        vk.vkCmdCopyBufferToImage(cmd, staging.handle, self.image, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        transitionImageLayout(
-            cmd,
-            self.image,
-            vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            vk.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-            vk.VK_PIPELINE_STAGE_2_COPY_BIT,
-            vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            vk.VK_IMAGE_ASPECT_COLOR_BIT,
-        );
-
-        if (vk.vkEndCommandBuffer(cmd) != vk.VK_SUCCESS) {
-            return error.CannotEndCommandBuffer;
-        }
-        const submit_info: vk.VkSubmitInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .commandBufferCount = 1,
-            .pCommandBuffers = &cmd,
-        };
-        if (vk.vkQueueSubmit(queue.handle, 1, &submit_info, null) != vk.VK_SUCCESS) {
-            return error.CannotSubmit;
-        }
-        if (vk.vkQueueWaitIdle(queue.handle) != vk.VK_SUCCESS) {
-            return error.CannotWaitQueue;
-        }
+        try queue.submitOnce(dev, Upload{ .image = self.image, .staging = staging.handle, .width = width, .height = height }, Upload.record);
     }
 };

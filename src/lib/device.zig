@@ -21,6 +21,8 @@ pub const Ext = struct {
 
 pub const Device = struct {
     physical_device: vk.VkPhysicalDevice = null,
+    properties: vk.VkPhysicalDeviceProperties = undefined,
+    driver: vk.VkPhysicalDeviceDriverProperties = undefined,
     logical_device: vk.VkDevice = null,
     graphics_family: u32 = 0,
     ext: Ext = .{},
@@ -28,6 +30,7 @@ pub const Device = struct {
         self: *Device,
         allocator: std.mem.Allocator,
         instance: vk.VkInstance,
+        gpu: ?u32,
     ) !void {
         var count: u32 = 0;
         if (vk.vkEnumeratePhysicalDevices(instance, &count, null) != vk.VK_SUCCESS or count == 0) {
@@ -39,16 +42,43 @@ pub const Device = struct {
             return error.NoVulkanDevice;
         }
 
-        // ponytail: primo device hardware con le estensioni richieste; aggiungere un punteggio (discrete > integrated) se serve scegliere meglio
-        for (enumerated_devices) |d| {
+        for (enumerated_devices, 0..) |d, i| {
             var props: vk.VkPhysicalDeviceProperties = undefined;
             vk.vkGetPhysicalDeviceProperties(d, &props);
-            if (props.deviceType == vk.VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
-            if (try has_extensions(allocator, d)) {
-                self.physical_device = d;
-                break;
+            std.log.info("gpu {}: {s}", .{ i, std.mem.sliceTo(&props.deviceName, 0) });
+        }
+        if (gpu) |index| {
+            if (index >= enumerated_devices.len) {
+                std.log.err("--gpu={}: total {}", .{ index, enumerated_devices.len });
+                return error.NoSuitableDevice;
             }
-        } else return error.NoSuitableDevice;
+            if (!try has_extensions(allocator, enumerated_devices[index])) {
+                std.log.err("--gpu={}: unsupported", .{index});
+                return error.NoSuitableDevice;
+            }
+            self.physical_device = enumerated_devices[index];
+        } else {
+            for (enumerated_devices) |d| {
+                var props: vk.VkPhysicalDeviceProperties = undefined;
+                vk.vkGetPhysicalDeviceProperties(d, &props);
+                if (props.deviceType == vk.VK_PHYSICAL_DEVICE_TYPE_CPU) {
+                    continue;
+                }
+                if (try has_extensions(allocator, d)) {
+                    self.physical_device = d;
+                    break;
+                }
+            } else return error.NoSuitableDevice;
+        }
+        self.driver = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+        var properties2: vk.VkPhysicalDeviceProperties2 = .{
+            .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+            .pNext = &self.driver,
+        };
+        vk.vkGetPhysicalDeviceProperties2(self.physical_device, &properties2);
+        self.properties = properties2.properties;
+        self.driver.pNext = null;
+        std.log.info("in use {s}", .{std.mem.sliceTo(&self.properties.deviceName, 0)});
 
         const priority: f32 = 1.0;
         self.graphics_family = try self.find_graphics_family();

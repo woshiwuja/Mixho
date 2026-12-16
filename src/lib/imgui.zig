@@ -44,7 +44,7 @@ pub const Imgui = struct {
                     .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                     .colorAttachmentCount = 1,
                     .pColorAttachmentFormats = &color_format,
-                    .depthAttachmentFormat = swapchain.depth_format,
+                    .depthAttachmentFormat = vk.VK_FORMAT_UNDEFINED,
                 },
             },
         };

@@ -1,8 +1,10 @@
 const vk = @import("vulkan");
 const sdl = @import("sdl");
 const std = @import("std");
+const ig = @import("imgui");
 const Window = @import("./window.zig").Window;
 const Device = @import("./device.zig").Device;
+const frame_overlap = @import("./command.zig").frame_overlap;
 
 pub const Surface = struct {
     handle: vk.VkSurfaceKHR = null,
@@ -61,10 +63,6 @@ pub const Swapchain = struct {
     handle: vk.VkSwapchainKHR = null,
     image_views: []vk.VkImageView = &.{},
     render_finished_semaphores: []vk.VkSemaphore = &.{},
-    depth_format: vk.VkFormat = vk.VK_FORMAT_D32_SFLOAT,
-    depth_image: vk.VkImage = null,
-    depth_memory: vk.VkDeviceMemory = null,
-    depth_view: vk.VkImageView = null,
     fn init(
         self: *Swapchain,
         device: Device,
@@ -98,7 +96,7 @@ pub const Swapchain = struct {
             .imageColorSpace = surface.format.colorSpace,
             .imageExtent = self.extents,
             .imageArrayLayers = 1,
-            .imageUsage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            .imageUsage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             .imageSharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
             .preTransform = surface.capabilities.currentTransform,
             .compositeAlpha = vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
@@ -174,59 +172,8 @@ pub const Swapchain = struct {
             }
             created_semaphores += 1;
         }
-
-        const depth_creation_info: vk.VkImageCreateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-            .imageType = vk.VK_IMAGE_TYPE_2D,
-            .format = self.depth_format,
-            .extent = .{ .width = self.extents.width, .height = self.extents.height, .depth = 1 },
-            .mipLevels = 1,
-            .arrayLayers = 1,
-            .samples = vk.VK_SAMPLE_COUNT_1_BIT,
-            .tiling = vk.VK_IMAGE_TILING_OPTIMAL,
-            .usage = vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
-            .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
-        };
-        if (vk.vkCreateImage(device.logical_device, &depth_creation_info, null, &self.depth_image) != vk.VK_SUCCESS) {
-            return error.FailedToCreateDepthImage;
-        }
-        errdefer vk.vkDestroyImage(device.logical_device, self.depth_image, null);
-
-        var requirements: vk.VkMemoryRequirements = undefined;
-        vk.vkGetImageMemoryRequirements(device.logical_device, self.depth_image, &requirements);
-        const alloc_info: vk.VkMemoryAllocateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-            .allocationSize = requirements.size,
-            .memoryTypeIndex = try device.find_memory_type(requirements.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
-        };
-        if (vk.vkAllocateMemory(device.logical_device, &alloc_info, null, &self.depth_memory) != vk.VK_SUCCESS) {
-            return error.FailedToAllocateDepthMemory;
-        }
-        errdefer vk.vkFreeMemory(device.logical_device, self.depth_memory, null);
-        if (vk.vkBindImageMemory(device.logical_device, self.depth_image, self.depth_memory, 0) != vk.VK_SUCCESS) {
-            return error.FailedToBindDepthMemory;
-        }
-
-        const depth_view_creation_info: vk.VkImageViewCreateInfo = .{
-            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .image = self.depth_image,
-            .viewType = vk.VK_IMAGE_VIEW_TYPE_2D,
-            .format = self.depth_format,
-            .subresourceRange = .{
-                .aspectMask = vk.VK_IMAGE_ASPECT_DEPTH_BIT,
-                .levelCount = 1,
-                .layerCount = 1,
-            },
-        };
-        if (vk.vkCreateImageView(device.logical_device, &depth_view_creation_info, null, &self.depth_view) != vk.VK_SUCCESS) {
-            return error.FailedToCreateDepthView;
-        }
     }
     pub fn deinit(self: *Swapchain, device: Device, allocator: std.mem.Allocator) void {
-        vk.vkDestroyImageView(device.logical_device, self.depth_view, null);
-        vk.vkDestroyImage(device.logical_device, self.depth_image, null);
-        vk.vkFreeMemory(device.logical_device, self.depth_memory, null);
         for (self.render_finished_semaphores) |s| vk.vkDestroySemaphore(device.logical_device, s, null);
         allocator.free(self.render_finished_semaphores);
         for (self.image_views) |v| vk.vkDestroyImageView(device.logical_device, v, null);
@@ -236,12 +183,174 @@ pub const Swapchain = struct {
     }
 };
 
+pub const Image = struct {
+    handle: vk.VkImage = null,
+    memory: vk.VkDeviceMemory = null,
+    view: vk.VkImageView = null,
+    fn init(self: *Image, device: Device, format: vk.VkFormat, usage: vk.VkImageUsageFlags, aspect: vk.VkImageAspectFlags, extent: vk.VkExtent2D) !void {
+        const image_info: vk.VkImageCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .imageType = vk.VK_IMAGE_TYPE_2D,
+            .format = format,
+            .extent = .{ .width = extent.width, .height = extent.height, .depth = 1 },
+            .mipLevels = 1,
+            .arrayLayers = 1,
+            .samples = vk.VK_SAMPLE_COUNT_1_BIT,
+            .tiling = vk.VK_IMAGE_TILING_OPTIMAL,
+            .usage = usage,
+            .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = vk.VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        if (vk.vkCreateImage(device.logical_device, &image_info, null, &self.handle) != vk.VK_SUCCESS) {
+            return error.FailedToCreateImage;
+        }
+        errdefer vk.vkDestroyImage(device.logical_device, self.handle, null);
+
+        var requirements: vk.VkMemoryRequirements = undefined;
+        vk.vkGetImageMemoryRequirements(device.logical_device, self.handle, &requirements);
+        const alloc_info: vk.VkMemoryAllocateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = requirements.size,
+            .memoryTypeIndex = try device.find_memory_type(requirements.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+        };
+        if (vk.vkAllocateMemory(device.logical_device, &alloc_info, null, &self.memory) != vk.VK_SUCCESS) {
+            return error.FailedToAllocateImageMemory;
+        }
+        errdefer vk.vkFreeMemory(device.logical_device, self.memory, null);
+        if (vk.vkBindImageMemory(device.logical_device, self.handle, self.memory, 0) != vk.VK_SUCCESS) {
+            return error.FailedToBindImageMemory;
+        }
+
+        const view_info: vk.VkImageViewCreateInfo = .{
+            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            .image = self.handle,
+            .viewType = vk.VK_IMAGE_VIEW_TYPE_2D,
+            .format = format,
+            .subresourceRange = .{
+                .aspectMask = aspect,
+                .levelCount = 1,
+                .layerCount = 1,
+            },
+        };
+        if (vk.vkCreateImageView(device.logical_device, &view_info, null, &self.view) != vk.VK_SUCCESS) {
+            return error.FailedToCreateImageView;
+        }
+    }
+    fn deinit(self: *Image, device: Device) void {
+        vk.vkDestroyImageView(device.logical_device, self.view, null);
+        vk.vkDestroyImage(device.logical_device, self.handle, null);
+        vk.vkFreeMemory(device.logical_device, self.memory, null);
+        self.* = .{};
+    }
+};
+
+pub const RenderTarget = struct {
+    extent: vk.VkExtent2D = .{ .width = 0, .height = 0 },
+    color_format: vk.VkFormat = vk.VK_FORMAT_R16G16B16A16_SFLOAT,
+    colors: [frame_overlap]Image = @splat(.{}),
+    dirty: bool = false,
+    pub const Frame = struct {
+        extent: vk.VkExtent2D,
+        color: Image,
+    };
+    pub fn init(self: *RenderTarget, device: Device) !void {
+        var created: usize = 0;
+        errdefer {
+            for (self.colors[0..created]) |*color| {
+                color.deinit(device);
+            }
+        }
+        for (&self.colors) |*color| {
+            try color.init(device, self.color_format, vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_IMAGE_ASPECT_COLOR_BIT, self.extent);
+            created += 1;
+        }
+        self.dirty = false;
+    }
+    pub fn deinit(self: *RenderTarget, device: Device) void {
+        for (&self.colors) |*color| {
+            color.deinit(device);
+        }
+    }
+    pub fn frame(self: RenderTarget, index: u32) Frame {
+        return .{ .extent = self.extent, .color = self.colors[index] };
+    }
+    pub fn panel(self: *RenderTarget) void {
+        _ = ig.igBegin("Render target", null, ig.ImGuiWindowFlags_AlwaysAutoResize);
+        var size = [2]c_int{ @intCast(self.extent.width), @intCast(self.extent.height) };
+        if (ig.igDragInt2("resolution", &size, 1, 16, 3840, "%d", ig.ImGuiSliderFlags_AlwaysClamp)) {
+            self.extent = .{ .width = @intCast(size[0]), .height = @intCast(size[1]) };
+            self.dirty = true;
+        }
+        ig.igEnd();
+    }
+};
+pub const GBuffer = struct {
+    pub const albedo_format = vk.VK_FORMAT_R8G8B8A8_SRGB;
+    pub const light_format = vk.VK_FORMAT_R8_UNORM;
+    pub const normal_format = vk.VK_FORMAT_R8G8B8A8_UNORM;
+    pub const depth_format = vk.VK_FORMAT_D32_SFLOAT;
+    extent: vk.VkExtent2D = .{ .width = 0, .height = 0 },
+    albedo: Image = .{},
+    light: Image = .{},
+    normal: Image = .{},
+    depth: Image = .{},
+    pub fn init(self: *GBuffer, device: Device) !void {
+        const color_usage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT;
+        try self.albedo.init(device, albedo_format, color_usage, vk.VK_IMAGE_ASPECT_COLOR_BIT, self.extent);
+        errdefer self.albedo.deinit(device);
+        try self.light.init(device, light_format, color_usage, vk.VK_IMAGE_ASPECT_COLOR_BIT, self.extent);
+        errdefer self.light.deinit(device);
+        try self.normal.init(device, normal_format, color_usage, vk.VK_IMAGE_ASPECT_COLOR_BIT, self.extent);
+        errdefer self.normal.deinit(device);
+        try self.depth.init(device, depth_format, vk.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT, vk.VK_IMAGE_ASPECT_DEPTH_BIT, self.extent);
+    }
+    pub fn deinit(self: *GBuffer, device: Device) void {
+        self.depth.deinit(device);
+        self.normal.deinit(device);
+        self.light.deinit(device);
+        self.albedo.deinit(device);
+    }
+    pub fn colors(self: GBuffer) [3]vk.VkImage {
+        return .{ self.albedo.handle, self.light.handle, self.normal.handle };
+    }
+    pub fn views(self: GBuffer) [4]vk.VkImageView {
+        return .{ self.albedo.view, self.light.view, self.normal.view, self.depth.view };
+    }
+};
+
 pub const Presentation = struct {
     surface: Surface = undefined,
     swapchain: Swapchain = .{},
+    render_target: RenderTarget = .{},
+    gbuffers: [frame_overlap]GBuffer = @splat(.{}),
     pub fn init(self: *Presentation, instance: vk.VkInstance, window: Window, device: Device, allocator: std.mem.Allocator) !void {
         try self.surface.init(instance, device, window, allocator);
         try self.swapchain.init(device, self.surface.capabilities, window, self.surface, allocator);
+        self.render_target.extent = self.swapchain.extents;
+        try self.render_target.init(device);
+        try self.initGBuffers(device);
+    }
+    fn initGBuffers(self: *Presentation, device: Device) !void {
+        var created: usize = 0;
+        errdefer {
+            for (self.gbuffers[0..created]) |*gbuffer| {
+                gbuffer.deinit(device);
+            }
+        }
+        for (&self.gbuffers) |*gbuffer| {
+            gbuffer.extent = self.render_target.extent;
+            try gbuffer.init(device);
+            created += 1;
+        }
+    }
+    pub fn recreateTargets(self: *Presentation, device: Device) !void {
+        device.wait_idle();
+        for (&self.gbuffers) |*gbuffer| {
+            gbuffer.deinit(device);
+        }
+        self.render_target.deinit(device);
+        try self.render_target.init(device);
+        try self.initGBuffers(device);
     }
     pub fn recreate(self: *Presentation, window: Window, device: Device, allocator: std.mem.Allocator) !void {
         device.wait_idle();
@@ -253,6 +362,10 @@ pub const Presentation = struct {
         try self.swapchain.init(device, self.surface.capabilities, window, self.surface, allocator);
     }
     pub fn deinit(self: *Presentation, instance: vk.VkInstance, device: Device, allocator: std.mem.Allocator) void {
+        for (&self.gbuffers) |*gbuffer| {
+            gbuffer.deinit(device);
+        }
+        self.render_target.deinit(device);
         self.swapchain.deinit(device, allocator);
         self.surface.deinit(instance);
     }
