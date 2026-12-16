@@ -14,3 +14,4 @@ pub const render = @import("lib/render.zig");
 pub const texture = @import("lib/texture.zig");
 pub const model = @import("lib/model.zig");
 pub const ecs = @import("lib/ecs.zig");
+pub const transform = @import("lib/transform.zig");

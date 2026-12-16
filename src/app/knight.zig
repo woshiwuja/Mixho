@@ -14,5 +14,7 @@ pub const Knight = struct {
             .push_constants = std.mem.asBytes(&self.params),
         });
         try world.add(entity, mx.model.ModelSource{ .path = "zig-out/models/knight_statue.glb" });
+        try world.add(entity, mx.transform.Transform{});
+        try world.add(entity, mx.transform.Velocity{});
     }
 };

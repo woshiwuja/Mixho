@@ -1,0 +1,1 @@
+pub const Skin = struct {};

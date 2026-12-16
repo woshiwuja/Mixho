@@ -3,6 +3,7 @@ const mx = @import("Mixho");
 const Stylized = @import("stylized.zig").Stylized;
 const Cube = @import("cube.zig").Cube;
 const Knight = @import("knight.zig").Knight;
+const transform = mx.transform;
 
 pub const App = struct {
     core: mx.core.Core = undefined,
@@ -22,6 +23,8 @@ pub const App = struct {
         _ = try self.core.world.addSystem(.ui, cameraPanel, mx.ecs.Q);
         _ = try self.core.world.addSystem(.ui, renderTargetPanel, mx.ecs.Q);
         _ = try self.core.world.addSystem(.ui, statsPanel, mx.ecs.Q);
+        _ = try self.core.world.addSystem(.update, transform.moveSystem, transform.move_query);
+        _ = try self.core.world.addSystem(.ui, transform.moveUI, transform.move_query);
     }
 
     pub fn run(self: *App) !void {
