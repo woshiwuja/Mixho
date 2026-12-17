@@ -15,3 +15,15 @@ pub const texture = @import("lib/texture.zig");
 pub const model = @import("lib/model.zig");
 pub const ecs = @import("lib/ecs.zig");
 pub const transform = @import("lib/transform.zig");
+
+test "jolt: registrazione tipi e shape" {
+    const jolt = @import("jolt");
+    jolt.JPH_RegisterDefaultAllocator();
+    jolt.JPH_CreateFactory();
+    defer jolt.JPH_DestroyFactory();
+    jolt.JPH_RegisterTypes();
+    defer jolt.JPH_UnregisterTypes();
+    const sphere = jolt.JPH_SphereShape_Create(1.0);
+    try @import("std").testing.expect(sphere != null);
+    jolt.JPH_Shape_Destroy(@ptrCast(sphere));
+}
