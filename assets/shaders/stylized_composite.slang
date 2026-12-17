@@ -102,7 +102,9 @@ void compMain(uint3 id : SV_DispatchThreadID)
 
     if (isEdge(p, last, D, N))
     {
-        col = lv > 0.5 ? comp.darkColor : A;
+        // Luce senza dither (col dither il bordo era tratteggiato). Contrasto con la media
+        // percepita della faccia: chiara -> bordo scuro, scura -> bordo albedo.
+        col = L > 0.5 ? comp.darkColor : A;
     }
 
     output[p] = float4(col, 1.0);
