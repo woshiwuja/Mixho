@@ -37,8 +37,7 @@ pub fn build(b: *std.Build) void {
         .{ .cwd_relative = b.graph.environ_map.get("VULKAN_SDK") orelse @panic("VULKAN_SDK non impostata") }
     else
         b.path(vk_sdk);
-    // ponytail: SDL3 già compilato da Kuru; passa a una dipendenza nel build.zig.zon se Mixho deve essere autonomo
-    const sdl_deps = "../Kuru/build/_deps";
+    const sdl_prefix = addSdl(b);
     // Un solo translate-c per Vulkan + SDL (incluso SDL_vulkan.h): i tipi Vk* restano gli stessi tra i due.
     const c = b.addTranslateC(.{
         .root_source_file = b.path("src/c.h"),
@@ -46,7 +45,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     c.addIncludePath(vk_root.path(b, if (is_windows) "Include" else "include"));
-    c.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
+    c.addIncludePath(sdl_prefix.path(b, "include"));
     // cimgui include "./imgui/..." ma zig fetch non scarica i submodule: si ricompone l'albero cimgui + imgui/
     const cimgui_tree = b.addWriteFiles();
     _ = cimgui_tree.addCopyDirectory(b.dependency("cimgui", .{}).path(""), "", .{});
@@ -60,7 +59,7 @@ pub fn build(b: *std.Build) void {
     c_mod.addIncludePath(cimgui.path(b, "imgui"));
     c_mod.addIncludePath(cimgui.path(b, "imgui/backends"));
     c_mod.addIncludePath(vk_root.path(b, if (is_windows) "Include" else "include"));
-    c_mod.addIncludePath(b.path(sdl_deps ++ "/sdl3-src/include"));
+    c_mod.addIncludePath(sdl_prefix.path(b, "include"));
     c_mod.addCSourceFiles(.{
         .root = cimgui,
         .files = &.{
@@ -81,9 +80,13 @@ pub fn build(b: *std.Build) void {
     c_mod.addLibraryPath(vk_lib);
     if (!is_windows) c_mod.addRPath(vk_lib);
     c_mod.linkSystemLibrary(if (is_windows) "vulkan-1" else "vulkan", .{});
-    c_mod.addLibraryPath(b.path(sdl_deps ++ "/sdl3-build"));
-    c_mod.addRPath(b.path(sdl_deps ++ "/sdl3-build"));
+    c_mod.addLibraryPath(sdl_prefix.path(b, "lib"));
     c_mod.linkSystemLibrary("SDL3", .{});
+    if (is_windows) {
+        b.getInstallStep().dependOn(&b.addInstallBinFile(sdl_prefix.path(b, "bin/SDL3.dll"), "SDL3.dll").step);
+    } else {
+        c_mod.addRPath(sdl_prefix.path(b, "lib"));
+    }
     const assimp_mod = addAssimp(b, target, optimize);
     const jolt_mod = addJolt(b, target, optimize);
 
@@ -537,4 +540,25 @@ fn addJolt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
         },
     });
     return mod;
+}
+
+// SDL3 ufficiale compilato con CMake (deve essere nel PATH) col compilatore di sistema.
+// Configure + build + install in un unico step, così la cache di zig lo rifà solo se cambia la versione.
+// Restituisce il prefix di installazione: include/, lib/ e su Windows bin/SDL3.dll.
+fn addSdl(b: *std.Build) std.Build.LazyPath {
+    const script = b.addWriteFiles().add("sdl.cmake",
+        \\set(cfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_EXAMPLES=OFF -DSDL_X11=OFF)
+        \\execute_process(COMMAND ${CMAKE_COMMAND} -S ${SRC} -B ${BUILD} ${cfg} COMMAND_ERROR_IS_FATAL ANY)
+        \\execute_process(COMMAND ${CMAKE_COMMAND} --build ${BUILD} --config Release --parallel COMMAND_ERROR_IS_FATAL ANY)
+        \\execute_process(COMMAND ${CMAKE_COMMAND} --install ${BUILD} --config Release --prefix ${PREFIX} COMMAND_ERROR_IS_FATAL ANY)
+        \\
+    );
+    const cmd = b.addSystemCommand(&.{"cmake"});
+    cmd.addPrefixedDirectoryArg("-DSRC=", b.dependency("sdl", .{}).path(""));
+    _ = cmd.addPrefixedOutputDirectoryArg("-DBUILD=", "build");
+    const prefix = cmd.addPrefixedOutputDirectoryArg("-DPREFIX=", "prefix");
+    cmd.addArg("-P");
+    cmd.addFileArg(script);
+    _ = cmd.captureStdOut(.{});
+    return prefix;
 }
