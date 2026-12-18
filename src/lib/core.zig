@@ -19,7 +19,6 @@ pub const Core = struct {
     shaders: std.StringHashMapUnmanaged(mx.shader.Shader) = .empty,
     imgui: mx.imgui.Imgui = .{},
     sampler: mx.texture.Sampler = .{},
-    camera: mx.camera.Camera = .{},
     event: mx.event.Event = .{},
     delta_time: f32 = 0.0,
     last_ticks: u64 = 0,
@@ -27,6 +26,7 @@ pub const Core = struct {
     frame_index: usize = 0,
     resized: bool = false,
     world: mx.ecs.World = undefined,
+    physics: mx.physics.Physics = .{},
     gpu: ?u32 = null,
     pub fn init(self: *Core) !void {
         try self.window.init();
@@ -65,7 +65,9 @@ pub const Core = struct {
         try self.imgui.init(self.instance, self.window, self.device, self.queue, self.presentation.swapchain, self.presentation.surface.format.format);
         self.world.init(self.allocator);
         self.world.ctx = self;
+        try self.physics.init(&self.world);
         _ = try self.world.addSystem(.preupdate, mx.model.loadSystem, mx.model.LoadQuery);
+        _ = try self.world.addSystem(.update, mx.camera.moveSystem, mx.camera.query);
         _ = try self.world.addSystem(.render, mx.render.system, mx.render.RenderQuery);
         _ = try self.world.addSystem(.postprocess, mx.render.postProcessSystem, mx.render.PostProcessQuery);
     }
@@ -139,6 +141,7 @@ pub const Core = struct {
         vk.vkDestroyInstance(self.instance, null);
         self.window.deinit();
         self.world.deinit();
+        self.physics.deinit();
         self.running = false;
     }
 
@@ -152,7 +155,10 @@ pub const Core = struct {
         self.last_ticks = now;
         while (self.event.poll()) {
             _ = self.imgui.processEvent(&self.event.handle);
-            self.camera.control(self.event);
+            var cameras = self.world.iter(mx.camera.query.desc());
+            while (cameras.next()) |e| {
+                self.world.get(mx.camera.Camera, e).?.control(self.event);
+            }
             if (self.event.handle.type == sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 self.resized = true;
             }
@@ -160,11 +166,14 @@ pub const Core = struct {
                 self.running = false;
             }
         }
-        self.camera.move(self.delta_time);
         self.imgui.newFrame();
     }
 
     pub fn update(self: *Core) !void {
+        // Prima della UI: la Viewport del frame registra i descriptor dei target nuovi, non di quelli distrutti.
+        if (self.presentation.render_target.dirty) {
+            try self.presentation.recreateTargets(self.device);
+        }
         try self.world.progress();
         try self.world.runPhase(.ui);
         try self.draw();
@@ -179,9 +188,6 @@ pub const Core = struct {
                 else => return err,
             };
         }
-        if (self.presentation.render_target.dirty) {
-            try self.presentation.recreateTargets(self.device);
-        }
         var image_idx: u32 = 0;
         self.acquire_images(&image_idx, frame) catch |err| switch (err) {
             error.ImageOutOfDate => return,
@@ -194,7 +200,7 @@ pub const Core = struct {
         try self.world.runPhase(.render);
         frame.composite(gbuffer, target);
         try self.world.runPhase(.postprocess);
-        frame.blit(target, image_idx, self.presentation.swapchain);
+        frame.beginUi(target, image_idx, self.presentation.swapchain);
         self.imgui.render(frame);
         try frame.end(image_idx, self.presentation.swapchain);
         try self.queue.submit(frame.command_buffer.handle, frame.present_complete_semaphore, self.presentation.swapchain.render_finished_semaphores[image_idx], frame.draw_fence);

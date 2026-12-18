@@ -1,5 +1,8 @@
 const std = @import("std");
+const inspector = @import("./inspector.zig");
 pub const Phase = enum {
+    set,
+    remove,
     preupdate,
     update,
     postupdate,
@@ -78,6 +81,12 @@ fn SparseSet(comptime T: type) type {
             const self: *Self = @ptrCast(@alignCast(ptr));
             self.remove(e);
         }
+
+        fn erasedInspect(ptr: *anyopaque, e: u32) void {
+            const self: *Self = @ptrCast(@alignCast(ptr));
+            const value = self.get(e) orelse return;
+            inspector.field(@typeName(T), value);
+        }
     };
 }
 fn typeID(comptime T: type) usize {
@@ -94,6 +103,7 @@ const Store = struct {
     entities: *const fn (*anyopaque) []const u32,
     has: *const fn (*anyopaque, u32) bool,
     remove: *const fn (*anyopaque, u32) void,
+    inspect: *const fn (*anyopaque, u32) void,
 };
 
 pub const QueryDescription = struct {
@@ -146,6 +156,8 @@ pub const World = struct {
     allocator: std.mem.Allocator,
     ctx: ?*anyopaque = null,
     next_id: u32 = 0,
+    // Bit e acceso da new() a destroy(): un'entità senza componenti esiste comunque.
+    alive: std.DynamicBitSetUnmanaged = .{},
     stores: std.AutoHashMapUnmanaged(usize, Store) = .empty,
     systems: std.ArrayList(*System) = .empty,
     pub const Iterator = struct {
@@ -179,15 +191,49 @@ pub const World = struct {
             self.allocator.destroy(sys);
         }
         self.systems.deinit(self.allocator);
+        self.alive.deinit(self.allocator);
     }
 
-    pub fn new(self: *World) Entity {
+    pub fn new(self: *World) !Entity {
+        try self.alive.resize(self.allocator, self.next_id + 1, false);
+        self.alive.set(self.next_id);
         defer self.next_id += 1;
         return .{ .id = self.next_id };
     }
 
+    pub fn isAlive(self: *World, e: Entity) bool {
+        return e.id < self.alive.bit_length and self.alive.isSet(e.id);
+    }
+
     pub fn add(self: *World, e: Entity, value: anytype) !void {
-        try (try self.storeOf(@TypeOf(value))).put(self.allocator, e.id, value);
+        const T = @TypeOf(value);
+        try (try self.storeOf(T)).put(self.allocator, e.id, value);
+        try self.runEvent(.set, typeID(T), e);
+    }
+
+    // Runs `phase` systems on `e` alone. With an id, only systems that have it as a
+    // `with` term; null (destroy) means every system whose query `e` matches.
+    // Index loop: an event system may add systems, which can reallocate `systems`.
+    fn runEvent(self: *World, phase: Phase, id: ?usize, e: Entity) !void {
+        var i: usize = 0;
+        while (i < self.systems.items.len) : (i += 1) {
+            const sys = self.systems.items[i];
+            if (sys.phase != phase or !sys.enabled) {
+                continue;
+            }
+            const q = sys.query;
+            const watches = if (id) |want| for (q.ids[0..q.len], q.operators[0..q.len]) |qid, oper| {
+                if (qid == want and oper == .with) {
+                    break true;
+                }
+            } else false else true;
+            if (!watches or !self.matches(q, e.id)) {
+                continue;
+            }
+            const one = [1]u32{e.id};
+            var it: Iterator = .{ .world = self, .desc = q, .driver = &one };
+            try sys.run(self, &it);
+        }
     }
 
     pub fn get(self: *World, comptime T: type, e: Entity) ?*T {
@@ -196,16 +242,23 @@ pub const World = struct {
         return set.get(e.id);
     }
 
-    pub fn remove(self: *World, comptime T: type, e: Entity) void {
+    pub fn remove(self: *World, comptime T: type, e: Entity) !void {
         const s = self.stores.get(typeID(T)) orelse return;
+        if (!s.has(s.ptr, e.id)) {
+            return;
+        }
+        try self.runEvent(.remove, typeID(T), e);
         s.remove(s.ptr, e.id);
     }
 
-    pub fn destroy(self: *World, e: Entity) void {
+    // Each matching remove system fires once, with all components still present.
+    pub fn destroy(self: *World, e: Entity) !void {
+        try self.runEvent(.remove, null, e);
         var it = self.stores.valueIterator();
         while (it.next()) |s| {
             s.remove(s.ptr, e.id);
         }
+        self.alive.unset(e.id);
     }
 
     fn storeOf(self: *World, comptime T: type) !*SparseSet(T) {
@@ -222,6 +275,7 @@ pub const World = struct {
             .entities = SparseSet(T).erasedEntities,
             .has = SparseSet(T).erasedHas,
             .remove = SparseSet(T).erasedRemove,
+            .inspect = SparseSet(T).erasedInspect,
         };
         return set;
     }
@@ -277,7 +331,7 @@ pub const World = struct {
             sys.has_run = false;
         }
         for (std.enums.values(Phase)) |phase| {
-            if (phase == .ui or phase == .render or phase == .postprocess) {
+            if (phase == .set or phase == .remove or phase == .ui or phase == .render or phase == .postprocess) {
                 continue;
             }
             try self.runPhase(phase);
@@ -302,17 +356,78 @@ pub const World = struct {
 test "query" {
     var world: World = .{ .allocator = std.testing.allocator };
     defer world.deinit();
-    const a = world.new();
-    const b = world.new();
-    const c = world.new();
+    const a = try world.new();
+    const b = try world.new();
+    const c = try world.new();
     try world.add(a, @as(u32, 1));
     try world.add(b, @as(u32, 2));
     try world.add(c, @as(u32, 3));
     try world.add(b, @as(f32, 0.5));
-    world.remove(u32, a);
+    try world.remove(u32, a);
     var it = world.iter(Q.with(u32).without(f32).desc());
     try std.testing.expectEqual(c.id, it.next().?.id);
     try std.testing.expectEqual(null, it.next());
     try std.testing.expectEqual(@as(u32, 2), world.get(u32, b).?.*);
     try std.testing.expectEqual(null, world.get(u32, a));
+}
+
+test "set phase" {
+    const S = struct {
+        var hits: u32 = 0;
+        fn onSet(world: *World, it: *World.Iterator) !void {
+            while (it.next()) |e| {
+                hits += world.get(u32, e).?.*;
+            }
+        }
+    };
+    var world: World = .{ .allocator = std.testing.allocator };
+    defer world.deinit();
+    _ = try world.addSystem(.set, S.onSet, Q.with(u32).with(f32));
+    const a = try world.new();
+    const b = try world.new();
+    try world.add(a, @as(u32, 1)); // no f32 yet: no match
+    try world.add(b, @as(u32, 10));
+    try world.add(a, @as(f32, 0.5)); // a matches: +1
+    try world.add(a, @as(u32, 2)); // re-set: +2
+    try world.add(b, @as(u8, 0)); // not a query term
+    try world.progress(); // set systems don't run here
+    try std.testing.expectEqual(@as(u32, 3), S.hits);
+}
+
+test "remove phase" {
+    const S = struct {
+        var hits: u32 = 0;
+        fn onRemove(world: *World, it: *World.Iterator) !void {
+            while (it.next()) |e| {
+                hits += world.get(u32, e).?.*; // still readable
+            }
+        }
+    };
+    var world: World = .{ .allocator = std.testing.allocator };
+    defer world.deinit();
+    _ = try world.addSystem(.remove, S.onRemove, Q.with(u32).with(f32));
+    const a = try world.new();
+    const b = try world.new();
+    const c = try world.new();
+    try world.add(a, @as(u32, 1));
+    try world.add(a, @as(f32, 0));
+    try world.add(b, @as(u32, 10));
+    try world.add(b, @as(f32, 0));
+    try world.add(c, @as(u32, 100)); // no f32: never matches
+    try world.remove(u32, a); // +1
+    try world.remove(u32, a); // already gone: nothing
+    try world.remove(u8, b); // not a query term
+    try world.destroy(b); // +10, once
+    try world.destroy(c);
+    try std.testing.expectEqual(@as(u32, 11), S.hits);
+    try std.testing.expectEqual(null, world.get(u32, b));
+}
+
+test "alive without components" {
+    var world: World = .{ .allocator = std.testing.allocator };
+    defer world.deinit();
+    const a = try world.new();
+    try std.testing.expect(world.isAlive(a));
+    try world.destroy(a);
+    try std.testing.expect(!world.isAlive(a));
 }

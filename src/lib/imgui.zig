@@ -21,6 +21,7 @@ pub const Imgui = struct {
     ) !void {
         self.context = ig.igCreateContext(null) orelse return error.CannotCreateImguiContext;
         errdefer ig.igDestroyContext(self.context);
+        ig.mx_imgui_enable_docking();
 
         if (!ig.ImGui_ImplSDL3_InitForVulkan(window.handle)) {
             return error.CannotInitImguiSdl;
@@ -70,6 +71,7 @@ pub const Imgui = struct {
         ig.ImGui_ImplVulkan_NewFrame();
         ig.ImGui_ImplSDL3_NewFrame();
         ig.igNewFrame();
+        _ = ig.igDockSpaceOverViewport(0, null, 0, null);
     }
 
     pub fn render(self: *Imgui, frame: *FrameData) void {

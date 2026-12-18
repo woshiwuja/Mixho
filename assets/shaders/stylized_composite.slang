@@ -8,6 +8,10 @@ struct CompositeParams
     uint   ditherMode;
     float  near;
     float  far;
+    float  yaw;
+    float  pitch;
+    float  tanHalfFov;
+    float  _pad;
 };
 [[vk::push_constant]] ConstantBuffer<CompositeParams> comp;
 
@@ -48,6 +52,26 @@ float threshold(int2 p, float3 n)
         return bayer(p);
     }
     return lineThreshold(p, n);
+}
+
+// Coordinate del pattern fissate alle direzioni del mondo, non ai pixel: ruotando la camera
+// il dither resta fermo (trucco di Obra Dinn). Raggio del pixel -> yaw/pitch -> angoli sferici.
+// Il roll è ignorato: con roll != 0 il pattern torna a muoversi.
+int2 ditherCoord(int2 p, uint w, uint h)
+{
+    float2 ndc = (float2(p) + 0.5) / float2(w, h) * 2.0 - 1.0;
+    float3 v = float3(ndc.x * comp.tanHalfFov * float(w) / float(h), -ndc.y * comp.tanHalfFov, -1.0);
+    float sp = sin(comp.pitch), cp = cos(comp.pitch);
+    v = float3(v.x, v.y * cp - v.z * sp, v.y * sp + v.z * cp);
+    float sy = sin(comp.yaw), cy = cos(comp.yaw);
+    float3 d = normalize(float3(v.x * cy + v.z * sy, v.y, -v.x * sy + v.z * cy));
+
+    float el = asin(d.y);
+    float az = atan2(d.x, -d.z);
+    // Pixel per radiante al centro dello schermo: lì il pattern resta 1:1 coi pixel.
+    // cos(el) evita che il pattern si stiri in orizzontale guardando in alto o in basso.
+    float k = float(h) * 0.5 / comp.tanHalfFov;
+    return int2(floor(float2(az * cos(el), -el) * k));
 }
 
 float3 loadNormal(int2 p) { return gNormal.Load(int3(p, 0)).xyz * 2.0 - 1.0; }
@@ -94,7 +118,7 @@ void compMain(uint3 id : SV_DispatchThreadID)
     float  D = loadDepth(p);
 
     float n  = comp.levels - 1.0;
-    float lv = floor(L * n + threshold(p, N)) / n;
+    float lv = floor(L * n + threshold(ditherCoord(p, w, h), N)) / n;
 
     float3 col = lv < 0.25 ? comp.darkColor
                : lv < 0.75 ? A * comp.shadowTint

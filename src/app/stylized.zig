@@ -1,6 +1,7 @@
 const std = @import("std");
 const mx = @import("Mixho");
 const ig = @import("imgui");
+const za = @import("zalgebra");
 const App = @import("app.zig").App;
 
 pub const SceneParams = extern struct {
@@ -19,6 +20,10 @@ pub const CompositeParams = extern struct {
     dither_mode: u32 = 0,
     near: f32 = 0.1,
     far: f32 = 100.0,
+    yaw: f32 = 0,
+    pitch: f32 = 0,
+    tan_half_fov: f32 = 0.577,
+    _pad: f32 = 0,
 };
 
 pub const identity: mx.common.Mat4 = .{
@@ -48,20 +53,24 @@ pub const Stylized = struct {
     }
 
     pub fn spawn(self: *Stylized, world: *mx.ecs.World) !void {
-        const post = world.new();
+        const post = try world.new();
         try world.add(post, mx.render.Renderable{
             .shaders = &.{"composite"},
             .push_constants = std.mem.asBytes(&self.composite),
         });
         try world.add(post, mx.render.PostProcess{});
         _ = try world.addSystem(.ui, panelSystem, mx.ecs.Q);
+        _ = try world.addSystem(.postupdate, cameraSystem, mx.camera.query);
     }
 
-    pub fn update(self: *Stylized, camera: mx.camera.Camera, aspect: f32) void {
+    pub fn update(self: *Stylized, camera: mx.camera.Camera, position: za.Vec3, aspect: f32) void {
         self.composite.near = camera.near;
         self.composite.far = camera.far;
-        self.scene.view_proj = camera.view_projection(aspect);
-        self.scene.view = camera.view().data;
+        self.composite.yaw = camera.yaw;
+        self.composite.pitch = camera.pitch;
+        self.composite.tan_half_fov = @tan(camera.fov * 0.5);
+        self.scene.view_proj = camera.view_projection(position, aspect);
+        self.scene.view = camera.view(position).data;
     }
 
     pub fn sceneRenderable(self: *Stylized) mx.render.Renderable {
@@ -88,6 +97,15 @@ pub const Stylized = struct {
             comp.dither_mode = 1;
         }
         ig.igEnd();
+    }
+
+    // ponytail: uses the first camera, add an active-camera marker when there are several.
+    fn cameraSystem(world: *mx.ecs.World, it: *mx.ecs.World.Iterator) !void {
+        const e = it.next() orelse return;
+        const app = App.fromWorld(world);
+        const extents = app.core.presentation.render_target.extent;
+        const aspect = @as(f32, @floatFromInt(extents.width)) / @as(f32, @floatFromInt(@max(extents.height, 1)));
+        app.stylized.update(world.get(mx.camera.Camera, e).?.*, world.get(mx.transform.Transform, e).?.position, aspect);
     }
 
     fn panelSystem(world: *mx.ecs.World, _: *mx.ecs.World.Iterator) !void {

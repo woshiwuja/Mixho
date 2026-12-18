@@ -15,3 +15,4 @@
 // i campi di ImGuiIO che servono a Zig si leggono da qui (src/imgui_io.c).
 bool mx_imgui_want_capture_mouse(void);
 bool mx_imgui_want_capture_keyboard(void);
+void mx_imgui_enable_docking(void);

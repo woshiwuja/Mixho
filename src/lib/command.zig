@@ -192,7 +192,7 @@ pub const FrameData = struct {
             vk.VK_IMAGE_LAYOUT_GENERAL,
             0,
             vk.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
             vk.VK_IMAGE_ASPECT_COLOR_BIT,
         );
@@ -220,64 +220,28 @@ pub const FrameData = struct {
         dev.ext.vkCmdSetColorWriteMaskEXT.?(cmd, 0, count, &write_mask);
     }
 
-    pub fn blit(self: *FrameData, target: RenderTarget.Frame, image_idx: u32, swapchain: Swapchain) void {
+    // Il target va letto da ImGui (finestra Viewport); lo swapchain parte pulito e ospita solo la UI.
+    pub fn beginUi(self: *FrameData, target: RenderTarget.Frame, image_idx: u32, swapchain: Swapchain) void {
         const cmd = self.command_buffer.handle;
         transitionImageLayout(
             cmd,
             target.color.handle,
             vk.VK_IMAGE_LAYOUT_GENERAL,
-            vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             vk.VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-            vk.VK_ACCESS_2_TRANSFER_READ_BIT,
+            vk.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
             vk.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             vk.VK_IMAGE_ASPECT_COLOR_BIT,
         );
         transitionImageLayout(
             cmd,
             swapchain.images[image_idx],
             vk.VK_IMAGE_LAYOUT_UNDEFINED,
-            vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            0,
-            vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
-            vk.VK_IMAGE_ASPECT_COLOR_BIT,
-        );
-
-        const subresource: vk.VkImageSubresourceLayers = .{
-            .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT,
-            .mipLevel = 0,
-            .baseArrayLayer = 0,
-            .layerCount = 1,
-        };
-        const region: vk.VkImageBlit2 = .{
-            .sType = vk.VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
-            .srcSubresource = subresource,
-            .srcOffsets = .{ .{ .x = 0, .y = 0, .z = 0 }, .{ .x = @intCast(target.extent.width), .y = @intCast(target.extent.height), .z = 1 } },
-            .dstSubresource = subresource,
-            .dstOffsets = .{ .{ .x = 0, .y = 0, .z = 0 }, .{ .x = @intCast(swapchain.extents.width), .y = @intCast(swapchain.extents.height), .z = 1 } },
-        };
-        const blit_info: vk.VkBlitImageInfo2 = .{
-            .sType = vk.VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
-            .srcImage = target.color.handle,
-            .srcImageLayout = vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            .dstImage = swapchain.images[image_idx],
-            .dstImageLayout = vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            .regionCount = 1,
-            .pRegions = &region,
-            .filter = vk.VK_FILTER_NEAREST,
-        };
-        vk.vkCmdBlitImage2(cmd, &blit_info);
-
-        transitionImageLayout(
-            cmd,
-            swapchain.images[image_idx],
-            vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            vk.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            vk.VK_PIPELINE_STAGE_2_BLIT_BIT,
+            0,
+            vk.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             vk.VK_IMAGE_ASPECT_COLOR_BIT,
         );
@@ -286,8 +250,9 @@ pub const FrameData = struct {
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = swapchain.image_views[image_idx],
             .imageLayout = vk.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_LOAD,
+            .loadOp = vk.VK_ATTACHMENT_LOAD_OP_CLEAR,
             .storeOp = vk.VK_ATTACHMENT_STORE_OP_STORE,
+            .clearValue = .{ .color = .{ .float32 = .{ 0.0, 0.0, 0.0, 1.0 } } },
         };
         const rendering_info: vk.VkRenderingInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_RENDERING_INFO,

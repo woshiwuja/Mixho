@@ -96,7 +96,7 @@ pub const Swapchain = struct {
             .imageColorSpace = surface.format.colorSpace,
             .imageExtent = self.extents,
             .imageArrayLayers = 1,
-            .imageUsage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            .imageUsage = vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
             .imageSharingMode = vk.VK_SHARING_MODE_EXCLUSIVE,
             .preTransform = surface.capabilities.currentTransform,
             .compositeAlpha = vk.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
@@ -248,7 +248,11 @@ pub const RenderTarget = struct {
     extent: vk.VkExtent2D = .{ .width = 0, .height = 0 },
     color_format: vk.VkFormat = vk.VK_FORMAT_R16G16B16A16_SFLOAT,
     colors: [frame_overlap]Image = @splat(.{}),
+    // Descriptor ImGui dei colors, registrati in viewport(): ImGui parte dopo la Presentation.
+    textures: [frame_overlap]vk.VkDescriptorSet = @splat(null),
     dirty: bool = false,
+    // true: l'extent segue la finestra Viewport; false: resta quello scelto nel pannello, scalato nella Viewport.
+    fit: bool = true,
     pub const Frame = struct {
         extent: vk.VkExtent2D,
         color: Image,
@@ -261,7 +265,7 @@ pub const RenderTarget = struct {
             }
         }
         for (&self.colors) |*color| {
-            try color.init(device, self.color_format, vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_IMAGE_ASPECT_COLOR_BIT, self.extent);
+            try color.init(device, self.color_format, vk.VK_IMAGE_USAGE_STORAGE_BIT | vk.VK_IMAGE_USAGE_SAMPLED_BIT, vk.VK_IMAGE_ASPECT_COLOR_BIT, self.extent);
             created += 1;
         }
         self.dirty = false;
@@ -276,12 +280,48 @@ pub const RenderTarget = struct {
     }
     pub fn panel(self: *RenderTarget) void {
         _ = ig.igBegin("Render target", null, ig.ImGuiWindowFlags_AlwaysAutoResize);
+        _ = ig.igCheckbox("fit viewport", &self.fit);
+        ig.igBeginDisabled(self.fit);
         var size = [2]c_int{ @intCast(self.extent.width), @intCast(self.extent.height) };
         if (ig.igDragInt2("resolution", &size, 1, 16, 3840, "%d", ig.ImGuiSliderFlags_AlwaysClamp)) {
             self.extent = .{ .width = @intCast(size[0]), .height = @intCast(size[1]) };
             self.dirty = true;
         }
+        ig.igEndDisabled();
         ig.igEnd();
+    }
+    // Finestra "Viewport": mostra colors[index] e ne adatta l'extent allo spazio disponibile.
+    pub fn viewport(self: *RenderTarget, index: u32) void {
+        ig.igPushStyleVar_Vec2(ig.ImGuiStyleVar_WindowPadding, .{ .x = 0, .y = 0 });
+        defer ig.igEnd();
+        const open = ig.igBegin("Viewport", null, 0);
+        ig.igPopStyleVar(1);
+        if (!open) {
+            return;
+        }
+        const avail = ig.igGetContentRegionAvail();
+        const extent: vk.VkExtent2D = .{ .width = @intFromFloat(@max(avail.x, 1)), .height = @intFromFloat(@max(avail.y, 1)) };
+        if (self.fit and (extent.width != self.extent.width or extent.height != self.extent.height)) {
+            self.extent = extent;
+            self.dirty = true;
+        }
+        if (self.textures[index] == null) {
+            self.textures[index] = ig.ImGui_ImplVulkan_AddTexture(self.colors[index].view, vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        ig.igImage(.{ ._TexData = null, ._TexID = @intFromPtr(self.textures[index].?) }, avail, .{ .x = 0, .y = 0 }, .{ .x = 1, .y = 1 });
+        // La scena sotto il mouse non è "UI": la camera deve ricevere click e rotella.
+        if (ig.igIsItemHovered(0)) {
+            ig.igSetNextFrameWantCaptureMouse(false);
+        }
+    }
+    // Solo a runtime: allo shutdown il pool di ImGui è già distrutto con i suoi descriptor.
+    fn releaseTextures(self: *RenderTarget) void {
+        for (&self.textures) |*texture| {
+            if (texture.*) |set| {
+                ig.ImGui_ImplVulkan_RemoveTexture(set);
+            }
+            texture.* = null;
+        }
     }
 };
 pub const GBuffer = struct {
@@ -348,6 +388,7 @@ pub const Presentation = struct {
         for (&self.gbuffers) |*gbuffer| {
             gbuffer.deinit(device);
         }
+        self.render_target.releaseTextures();
         self.render_target.deinit(device);
         try self.render_target.init(device);
         try self.initGBuffers(device);

@@ -2,15 +2,16 @@ const std = @import("std");
 const mx = @import("Mixho");
 const stylized = @import("stylized.zig");
 
+pub const faces = [_]struct { n: [3]f32, u: [3]f32, v: [3]f32 }{
+    .{ .n = .{ 1, 0, 0 }, .u = .{ 0, 0, -1 }, .v = .{ 0, 1, 0 } },
+    .{ .n = .{ -1, 0, 0 }, .u = .{ 0, 0, 1 }, .v = .{ 0, 1, 0 } },
+    .{ .n = .{ 0, 1, 0 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 0, -1 } },
+    .{ .n = .{ 0, -1, 0 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 0, 1 } },
+    .{ .n = .{ 0, 0, 1 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 1, 0 } },
+    .{ .n = .{ 0, 0, -1 }, .u = .{ -1, 0, 0 }, .v = .{ 0, 1, 0 } },
+};
+
 const vertices = blk: {
-    const faces = [_]struct { n: [3]f32, u: [3]f32, v: [3]f32 }{
-        .{ .n = .{ 1, 0, 0 }, .u = .{ 0, 0, -1 }, .v = .{ 0, 1, 0 } },
-        .{ .n = .{ -1, 0, 0 }, .u = .{ 0, 0, 1 }, .v = .{ 0, 1, 0 } },
-        .{ .n = .{ 0, 1, 0 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 0, -1 } },
-        .{ .n = .{ 0, -1, 0 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 0, 1 } },
-        .{ .n = .{ 0, 0, 1 }, .u = .{ 1, 0, 0 }, .v = .{ 0, 1, 0 } },
-        .{ .n = .{ 0, 0, -1 }, .u = .{ -1, 0, 0 }, .v = .{ 0, 1, 0 } },
-    };
     const corners = [_][2]f32{ .{ -1, -1 }, .{ 1, -1 }, .{ 1, 1 }, .{ -1, 1 } };
     var out: [24]mx.buffer.Vertex = undefined;
     for (faces, 0..) |f, i| {
@@ -36,7 +37,7 @@ const indices = blk: {
 
 pub const Cube = struct {
     pub fn spawn(_: *Cube, core: *mx.core.Core, style: *stylized.Stylized) !void {
-        const entity = core.world.new();
+        const entity = try core.world.new();
         try core.world.add(entity, style.sceneRenderable());
         try core.world.add(entity, try model(core));
         try core.world.add(entity, mx.transform.Transform{});

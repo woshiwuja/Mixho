@@ -3,6 +3,7 @@ const mx = @import("Mixho");
 const Stylized = @import("stylized.zig").Stylized;
 const Cube = @import("cube.zig").Cube;
 const Knight = @import("knight.zig").Knight;
+const Level = @import("level.zig").Level;
 const transform = mx.transform;
 
 pub const App = struct {
@@ -11,18 +12,26 @@ pub const App = struct {
     stylized: Stylized = .{},
     cube: Cube = .{},
     knight: Knight = .{},
+    level: Level = .{},
 
     pub fn init(self: *App) !void {
         try Stylized.addShaders(&self.core);
+        try Level.addShaders(&self.core);
         try self.core.init();
+        try self.level.spawn(&self.core, "assets/levels/01.lvl", "01");
+        const camera = try self.core.world.new();
+        try self.core.world.add(camera, mx.camera.Camera{ .target = .{ 0.9, 0.5, 0 }, .distance = 5, .pitch = -0.2 });
+        try self.core.world.add(camera, mx.transform.Transform{});
 
         try self.cube.spawn(&self.core, &self.stylized);
         try self.knight.spawn(&self.core.world, &self.stylized);
         try self.stylized.spawn(&self.core.world);
 
-        _ = try self.core.world.addSystem(.ui, cameraPanel, mx.ecs.Q);
+        _ = try self.core.world.addSystem(.ui, mx.camera.panelSystem, mx.camera.query);
+        _ = try self.core.world.addSystem(.ui, viewportPanel, mx.ecs.Q);
         _ = try self.core.world.addSystem(.ui, renderTargetPanel, mx.ecs.Q);
         _ = try self.core.world.addSystem(.ui, statsPanel, mx.ecs.Q);
+        _ = try self.core.world.addSystem(.ui, mx.inspector.panelSystem, mx.ecs.Q);
         _ = try self.core.world.addSystem(.update, transform.moveSystem, transform.move_query);
         _ = try self.core.world.addSystem(.ui, transform.moveUI, transform.move_query);
     }
@@ -30,15 +39,13 @@ pub const App = struct {
     pub fn run(self: *App) !void {
         while (self.core.running) {
             self.core.poll();
-            const extents = self.core.presentation.swapchain.extents;
-            const aspect = @as(f32, @floatFromInt(extents.width)) / @as(f32, @floatFromInt(@max(extents.height, 1)));
-            self.stylized.update(self.core.camera, aspect);
             try self.core.update();
         }
     }
 
     pub fn deinit(self: *App) void {
         self.core.device.wait_idle();
+        self.level.deinit(self.core.device);
         self.core.deinit();
     }
 
@@ -68,8 +75,9 @@ pub const App = struct {
         });
     }
 
-    fn cameraPanel(world: *mx.ecs.World, _: *mx.ecs.World.Iterator) !void {
-        fromWorld(world).core.camera.panel();
+    fn viewportPanel(world: *mx.ecs.World, _: *mx.ecs.World.Iterator) !void {
+        const core = &fromWorld(world).core;
+        core.presentation.render_target.viewport(core.current_frame);
     }
 
     fn renderTargetPanel(world: *mx.ecs.World, _: *mx.ecs.World.Iterator) !void {

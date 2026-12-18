@@ -547,7 +547,7 @@ fn addJolt(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builti
 // Restituisce il prefix di installazione: include/, lib/ e su Windows bin/SDL3.dll.
 fn addSdl(b: *std.Build) std.Build.LazyPath {
     const script = b.addWriteFiles().add("sdl.cmake",
-        \\set(cfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_EXAMPLES=OFF -DSDL_X11=OFF)
+        \\set(cfg -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_EXAMPLES=OFF -DSDL_X11_XSCRNSAVER=OFF -DSDL_X11_XTEST=OFF)
         \\execute_process(COMMAND ${CMAKE_COMMAND} -S ${SRC} -B ${BUILD} ${cfg} COMMAND_ERROR_IS_FATAL ANY)
         \\execute_process(COMMAND ${CMAKE_COMMAND} --build ${BUILD} --config Release --parallel COMMAND_ERROR_IS_FATAL ANY)
         \\execute_process(COMMAND ${CMAKE_COMMAND} --install ${BUILD} --config Release --prefix ${PREFIX} COMMAND_ERROR_IS_FATAL ANY)
